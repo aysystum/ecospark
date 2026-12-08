@@ -13,6 +13,7 @@ import {
   zodFieldErrors,
   type FieldErrors,
 } from "@/lib/auth/schemas";
+import { requestOrigin } from "@/lib/auth/origin";
 import { env, isDemoMode } from "@/lib/env";
 import { getAnonSupabase } from "@/lib/supabase/anon";
 import { getServerSupabase } from "@/lib/supabase/server";
@@ -71,11 +72,14 @@ export async function signUpAction(_prev: ActionState, form: FormData): Promise<
   if (!supabase) return { ok: false, error: DEMO_ERROR };
 
   const acceptedAt = new Date().toISOString();
+  // The confirmation must come back to the site the person is signing up on,
+  // not to whatever origin happened to be configured at build time.
+  const origin = await requestOrigin();
   const { error } = await supabase.auth.signUp({
     email: input.email,
     password: input.password,
     options: {
-      emailRedirectTo: `${env.siteUrl}/auth/callback?next=/dashboard`,
+      emailRedirectTo: `${origin}/auth/callback?next=/dashboard`,
       data: {
         username: input.username,
         referral_code: input.referralCode || null,
@@ -172,7 +176,7 @@ export async function requestResetAction(_prev: ActionState, form: FormData): Pr
   const supabase = await getServerSupabase();
   if (limit.ok && supabase) {
     await supabase.auth.resetPasswordForEmail(parsed.data.email, {
-      redirectTo: `${env.siteUrl}/auth/callback?type=recovery&next=/reset/update`,
+      redirectTo: `${await requestOrigin()}/auth/callback?type=recovery&next=/reset/update`,
     });
   }
   // Same response whether or not the account exists — no enumeration.

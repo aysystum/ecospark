@@ -3,10 +3,11 @@
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { rateLimit } from "@/lib/auth/guards";
+import { requestOrigin } from "@/lib/auth/origin";
 import { RESERVED_USERNAMES } from "@/lib/auth/schemas";
 import { DEMO_TAKEN_USERNAMES, DEMO_VIEWER } from "@/lib/demo/fixtures";
 import { SINKS } from "@/lib/economy/constants";
-import { env, isDemoMode } from "@/lib/env";
+import { isDemoMode } from "@/lib/env";
 import { applySettingsPatch, normalizeSettings } from "@/lib/settings/defaults";
 import { spendDemoSpark, updateDemoAccount } from "@/lib/settings/demo-store";
 import { friendlyError } from "@/lib/settings/errors";
@@ -205,7 +206,7 @@ export async function sendPasswordResetAction(): Promise<SettingsResult<{ email:
   if (!rateLimit(`reset:${email}`, 3, 60 * 60_000).ok) return { ok: false, error: "We've sent a few reset links already. Check your inbox and spam folder, or try again in an hour." };
 
   const { error } = await session.supabase.auth.resetPasswordForEmail(email, {
-    redirectTo: `${env.siteUrl}/auth/callback?type=recovery&next=/reset/update`,
+    redirectTo: `${await requestOrigin()}/auth/callback?type=recovery&next=/reset/update`,
   });
   if (error) return { ok: false, error: friendlyError(error.message, {}, "We couldn't send the email right now. Try again in a few minutes.") };
   return { ok: true, demo: false, data: { email } };
