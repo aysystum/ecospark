@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { localAgentReply } from "@/lib/agent/local";
+import { completeText } from "@/lib/agent/providers/registry";
 import { clientIp, rateLimit } from "@/lib/auth/guards";
 import { getDashboard } from "@/lib/data/viewer";
 import { isDemoMode } from "@/lib/env";
@@ -13,8 +14,9 @@ const body = z.object({ message: z.string().trim().min(1).max(2000) });
  * sides of the exchange land in agent_messages (the user's own conversation)
  * so the dock remembers across sessions.
  *
- * Phase 3 replaces the responder with the provider registry (§21.3):
- * route → provider → fallback → this deterministic reply as the final tier.
+ * The responder is the provider registry (§21.3): the routed model, then its
+ * fallbacks, then — when every provider is down or slow — the deterministic
+ * local reply, which is why the dock always answers.
  */
 export async function POST(request: Request) {
   const parsed = body.safeParse(await request.json().catch(() => null));
@@ -24,7 +26,24 @@ export async function POST(request: Request) {
   const limit = rateLimit(`agent:${ctx.viewer.id}:${await clientIp()}`, 20, 60_000);
   if (!limit.ok) return Response.json({ error: "Give me a moment — too many messages at once." }, { status: 429 });
 
-  const reply = localAgentReply(parsed.data.message, ctx);
+  const fallback = localAgentReply(parsed.data.message, ctx);
+  const ai = await completeText(
+    "chat",
+    {
+      system: {
+        stable: [
+          "You are Spark, the EcoSpark coach. EcoSpark pays people Spark for verified real-world sustainability tasks.",
+          "Answer in at most 90 words, warm and concrete, second person. Never invent balances, streaks or tasks.",
+          "If the person asks what to do, point at their actual open tasks or the daily bonus from the context.",
+        ].join("\n"),
+        context: agentContext(ctx),
+      },
+      messages: [{ role: "user", content: parsed.data.message }],
+      signal: AbortSignal.timeout(18_000),
+    },
+  );
+  const reply = ai?.value.trim() ? ai.value.trim() : fallback;
+  const provider = ai?.value.trim() ? `${ai.provider.label}/${ai.model}` : "local-fallback";
 
   // Persist the exchange (fire-and-forget: memory is a garnish, never a gate).
   if (!isDemoMode) {
@@ -48,9 +67,26 @@ export async function POST(request: Request) {
     headers: {
       "Content-Type": "text/plain; charset=utf-8",
       "Cache-Control": "no-store",
-      "X-Agent-Provider": "local-fallback",
+      "X-Agent-Provider": provider,
     },
   });
+}
+
+/** The facts the coach may rely on — nothing the client could have invented. */
+function agentContext(ctx: Awaited<ReturnType<typeof getDashboard>>): string {
+  const viewer = ctx.viewer as { username?: string; displayName?: string; tier?: number; streak?: number; balance?: number } | undefined;
+  const tasks = (ctx.tasks ?? []) as { title: string; spark: number; state: string; isDailyBonus?: boolean }[];
+  const open = tasks.filter((t) => t.state === "active");
+  const lines = [
+    viewer?.displayName ? `Name: ${viewer.displayName}` : viewer?.username ? `Name: ${viewer.username}` : "",
+    typeof viewer?.balance === "number" ? `Spark balance: ${viewer.balance}` : "",
+    typeof viewer?.streak === "number" ? `Current streak: ${viewer.streak} days` : "",
+    typeof viewer?.tier === "number" ? `Tier: ${viewer.tier}` : "",
+    open.length > 0
+      ? `Open tasks: ${open.map((t) => `${t.title} (+${t.spark} Spark${t.isDailyBonus ? ", daily bonus" : ""})`).join("; ")}`
+      : "No open tasks right now.",
+  ];
+  return lines.filter(Boolean).join("\n");
 }
 
 async function persistExchange(userId: string, message: string, reply: string): Promise<void> {

@@ -89,17 +89,42 @@ function normalize(a: GNewsArticle, topicId: string): NewsArticle | null {
   };
 }
 
+/**
+ * GNews' plan allows one request per second. A three-beat "All" pull fanned
+ * out in parallel trips that limit, and the whole feed degrades — so every
+ * upstream call waits for its own slot. One process, one wire, one request a
+ * second.
+ */
+const GNEWS_MIN_GAP_MS = 1_100;
+let gateAt = 0;
+
+async function gnewsGate(): Promise<void> {
+  const now = Date.now();
+  const wait = Math.max(0, gateAt - now);
+  gateAt = Math.max(now, gateAt) + GNEWS_MIN_GAP_MS;
+  if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+}
+
 async function fetchTopic(topicId: string, query: string): Promise<NewsArticle[]> {
   const apiKey = process.env.GNEWS_API_KEY?.trim() ?? "";
   if (!apiKey) return [];
 
   const params = new URLSearchParams({ q: query, lang: "en", max: String(PER_TOPIC_MAX), apikey: apiKey });
-  const res = await fetch(`https://gnews.io/api/v4/search?${params}`, {
-    signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
-    // The feed is fresh enough through our own cache; never let the fetch
-    // layer double-cache what we already TTL.
-    cache: "no-store",
-  });
+  const call = () =>
+    fetch(`https://gnews.io/api/v4/search?${params}`, {
+      signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+      // The feed is fresh enough through our own cache; never let the fetch
+      // layer double-cache what we already TTL.
+      cache: "no-store",
+    });
+
+  await gnewsGate();
+  let res = await call();
+  // One patient retry: a burst from another instance can still collide with us.
+  if (res.status === 429) {
+    await new Promise((resolve) => setTimeout(resolve, GNEWS_MIN_GAP_MS + 400));
+    res = await call();
+  }
   if (!res.ok) throw new Error(`GNews responded ${res.status}`);
 
   const payload = (await res.json().catch(() => null)) as GNewsPayload | null;
