@@ -81,6 +81,8 @@ export async function GET() {
   const prices: Record<string, number> = {};
   const sources: Record<string, string> = {};
   const advanced: string[] = [];
+  /** Writes to make once every quote is known: one per market, run together below. */
+  const writes: { symbol: string; source: string; price?: number; run: () => Promise<boolean> }[] = [];
 
   const callTick = async (marketId: string, ticks: { t: number; p: number; v: number }[]): Promise<boolean> => {
     const tickJson = JSON.stringify(ticks);
@@ -115,9 +117,12 @@ export async function GET() {
       sources[raw.symbol] = fresh.freshness;
       if (Number.isFinite(last) && now - last >= SYNC_MIN_MS) {
         const gap = stored > 0 ? Math.abs(fresh.price - stored) / stored : 0;
-        const ok =
-          gap > REPRICE_GAP ? await callReprice(raw.id, fresh.price) : await callTick(raw.id, [{ t: now, p: fresh.price, v: 0 }]);
-        if (ok) advanced.push(raw.symbol);
+        writes.push({
+          symbol: raw.symbol,
+          source: fresh.freshness,
+          run: () =>
+            gap > REPRICE_GAP ? callReprice(raw.id, fresh.price) : callTick(raw.id, [{ t: now, p: fresh.price, v: 0 }]),
+        });
       }
       continue;
     }
@@ -136,12 +141,27 @@ export async function GET() {
       ticks.push({ t: Math.min(now, last + Math.round((i * span) / due)), p, v: 1 });
     }
     if (ticks.length === 0) continue;
-    if (await callTick(raw.id, ticks)) {
-      prices[raw.symbol] = ticks[ticks.length - 1].p;
-      sources[raw.symbol] = "simulated";
-      advanced.push(raw.symbol);
-    }
+    writes.push({
+      symbol: raw.symbol,
+      source: "simulated",
+      price: ticks[ticks.length - 1].p,
+      run: () => callTick(raw.id, ticks),
+    });
   }
+
+  // The writes are independent per market, so they go together: a poll over
+  // seventeen markets used to pay seventeen sequential round-trips.
+  let cursor = 0;
+  const worker = async () => {
+    while (cursor < writes.length) {
+      const write = writes[cursor++];
+      if (!(await write.run())) continue;
+      if (write.price !== undefined) prices[write.symbol] = write.price;
+      sources[write.symbol] = write.source;
+      advanced.push(write.symbol);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(6, writes.length) }, worker));
 
   return Response.json({ mode: "live", prices, sources, advanced, at: now });
 }
