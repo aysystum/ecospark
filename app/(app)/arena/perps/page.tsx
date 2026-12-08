@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { connection } from "next/server";
 import { Suspense } from "react";
 import Link from "next/link";
 import { Link2 } from "lucide-react";
@@ -36,6 +37,8 @@ export default function PerpsPage() {
 }
 
 async function DeskLoader() {
+  // Marks and funding are read off the clock: never prerendered.
+  await connection();
   const data = await getPerpData();
   return <PerpsDesk initial={data} />;
 }
