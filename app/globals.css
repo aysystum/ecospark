@@ -1,26 +1,326 @@
 @import "tailwindcss";
 
+/* ──────────────────────────────────────────────────────────────────────────
+   EcoSpark design tokens — spec §24.4
+   Dark-first. Every themeable value is a CSS variable on :root so the six
+   purchasable themes (§14.1) swap palettes without a rebuild.
+   ────────────────────────────────────────────────────────────────────────── */
+
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  color-scheme: dark;
+
+  /* Surfaces — a near-black with a cold green undertone, layered by depth. */
+  --ink-0: #030605;
+  --ink-1: #060d0a;
+  --ink-2: #0a1612;
+  --ink-3: #10211b;
+  --ink-4: #173027;
+
+  --line: rgb(190 255 220 / 0.07);
+  --line-strong: rgb(190 255 220 / 0.14);
+
+  --text-1: #eaf6ef;
+  --text-2: #a8bdb2;
+  --text-3: #6e857a;
+
+  /* Theme accent: Deep Forest (default). Bioluminescent mint over lime. */
+  --accent: #46f0a0;
+  --accent-2: #b8f56a;
+  --accent-ink: #02170e;
+  --accent-glow: rgb(70 240 160 / 0.35);
+
+  /* Spark — the currency is always warm, never the theme colour, so a balance
+     reads as money on every theme. */
+  --spark: #ffcb5c;
+  --spark-2: #ff9a3d;
+  --spark-glow: rgb(255 190 80 / 0.35);
+
+  --danger: #ff5d6c;
+  --warn: #ffb547;
+  --info: #5cb8ff;
+
+  /* Rarity — tuned for deuteranopia/protanopia separation; every rarity chip
+     also carries a glyph and label so colour is never the only signal. */
+  --rarity-common: #9aa6b0;
+  --rarity-uncommon: #52d98a;
+  --rarity-rare: #4f9dff;
+  --rarity-epic: #b27dff;
+  --rarity-legendary: #ffb03a;
+  --rarity-mythic: #ff4f8b;
+
+  /* Task categories */
+  --cat-energy: #ffc24b;
+  --cat-water: #4fc3f7;
+  --cat-waste: #a3e635;
+  --cat-transport: #7aa7ff;
+  --cat-food: #fb923c;
+  --cat-nature: #34d399;
+  --cat-community: #f472b6;
+  --cat-learning: #a78bfa;
+
+  /* Earth-at-night light: the atmosphere's limb and the planet's deep sea. */
+  --limb: #5aa9ff;
+  --abyss: #02040a;
+}
+
+[data-theme="tidal"] {
+  --accent: #4fd8ff;
+  --accent-2: #7cf2d6;
+  --accent-ink: #02131a;
+  --accent-glow: rgb(79 216 255 / 0.35);
+  --ink-1: #050b10;
+  --ink-2: #091520;
+  --ink-3: #0e2030;
+}
+[data-theme="ember"] {
+  --accent: #ff8a4c;
+  --accent-2: #ffd36b;
+  --accent-ink: #1f0a02;
+  --accent-glow: rgb(255 138 76 / 0.35);
+  --ink-1: #0d0805;
+  --ink-2: #170e09;
+  --ink-3: #22150d;
+}
+[data-theme="mono"] {
+  --accent: #f2f2f2;
+  --accent-2: #bdbdbd;
+  --accent-ink: #0a0a0a;
+  --accent-glow: rgb(255 255 255 / 0.22);
+  --ink-1: #08080a;
+  --ink-2: #111114;
+  --ink-3: #1a1a1f;
+}
+[data-theme="biolum"] {
+  --accent: #7cf7ff;
+  --accent-2: #c58cff;
+  --accent-ink: #050218;
+  --accent-glow: rgb(124 247 255 / 0.4);
+  --ink-1: #04040e;
+  --ink-2: #090a1c;
+  --ink-3: #10122a;
 }
 
 @theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+  --color-ink-0: var(--ink-0);
+  --color-ink-1: var(--ink-1);
+  --color-ink-2: var(--ink-2);
+  --color-ink-3: var(--ink-3);
+  --color-ink-4: var(--ink-4);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-text-1: var(--text-1);
+  --color-text-2: var(--text-2);
+  --color-text-3: var(--text-3);
+  --color-accent: var(--accent);
+  --color-accent-2: var(--accent-2);
+  --color-accent-ink: var(--accent-ink);
+  --color-spark: var(--spark);
+  --color-spark-2: var(--spark-2);
+  --color-danger: var(--danger);
+  --color-warn: var(--warn);
+  --color-info: var(--info);
+  --color-limb: var(--limb);
+  --color-abyss: var(--abyss);
+  --color-rarity-common: var(--rarity-common);
+  --color-rarity-uncommon: var(--rarity-uncommon);
+  --color-rarity-rare: var(--rarity-rare);
+  --color-rarity-epic: var(--rarity-epic);
+  --color-rarity-legendary: var(--rarity-legendary);
+  --color-rarity-mythic: var(--rarity-mythic);
+
+  --font-display: var(--font-lexend), ui-sans-serif, system-ui, sans-serif;
+  --font-sans: var(--font-body), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-code), ui-monospace, monospace;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
+@theme {
+  /* Spring curves expressed as CSS linear() so CSS transitions share the
+     physics of Motion's springs. */
+  --ease-spring: linear(0, 0.006, 0.025 2.8%, 0.101 6.1%, 0.539 18.9%, 0.721 25.3%, 0.849 31.5%, 0.937 38.1%, 0.968 41.8%, 0.991 45.7%, 1.006 50.1%, 1.015 55%, 1.017 63.9%, 1.001 85.9%, 1);
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-in-out-quint: cubic-bezier(0.83, 0, 0.17, 1);
+
+  --radius-xs: 6px;
+  --radius-sm: 10px;
+  --radius-md: 14px;
+  --radius-lg: 20px;
+  --radius-xl: 28px;
+
+  --shadow-lift: 0 1px 0 0 rgb(255 255 255 / 0.04) inset, 0 12px 32px -12px rgb(0 0 0 / 0.7), 0 2px 6px -2px rgb(0 0 0 / 0.5);
+  --shadow-float: 0 1px 0 0 rgb(255 255 255 / 0.06) inset, 0 30px 80px -20px rgb(0 0 0 / 0.85), 0 8px 24px -8px rgb(0 0 0 / 0.6);
+
+  --animate-shimmer: shimmer 2.4s var(--ease-in-out-quint) infinite;
+  --animate-breathe: breathe 6s ease-in-out infinite;
+  --animate-rise: rise 0.7s var(--ease-out-expo) both;
+
+  @keyframes shimmer {
+    0% { background-position: -150% 0; }
+    100% { background-position: 250% 0; }
+  }
+  @keyframes breathe {
+    0%, 100% { opacity: 0.55; transform: scale(1); }
+    50% { opacity: 1; transform: scale(1.04); }
+  }
+  @keyframes rise {
+    from { opacity: 0; transform: translateY(14px); filter: blur(6px); }
+    to { opacity: 1; transform: none; filter: none; }
   }
 }
 
-body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+/* ── Base ──────────────────────────────────────────────────────────────── */
+
+@layer base {
+  html {
+    background: var(--ink-0);
+    color: var(--text-1);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+    /* Reserve the scrollbar gutter permanently: hiding the scrollbar while the
+       globe explorer is open must not shift the whole page horizontally. */
+    scrollbar-gutter: stable;
+  }
+  body {
+    font-family: var(--font-sans);
+    min-height: 100dvh;
+  }
+  ::selection {
+    background: color-mix(in oklab, var(--accent) 35%, transparent);
+    color: var(--text-1);
+  }
+  :focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 3px;
+    border-radius: 6px;
+  }
+  h1, h2, h3, h4 {
+    font-family: var(--font-display);
+    letter-spacing: -0.02em;
+    text-wrap: balance;
+  }
+  p { text-wrap: pretty; }
 }
+
+/* ── Material utilities (§24.1: materials over flat colour) ─────────────── */
+
+/* Film grain so large gradients never band. Inline SVG turbulence, ~0.6KB. */
+@utility grain {
+  position: relative;
+  isolation: isolate;
+  &::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    z-index: 1;
+    opacity: 0.07;
+    mix-blend-mode: overlay;
+    background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='160'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='3' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 0.9 0'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");
+    border-radius: inherit;
+  }
+}
+
+/* Frosted glass with a refractive top edge and a soft inner rim. */
+@utility glass {
+  background:
+    linear-gradient(180deg, rgb(255 255 255 / 0.055), rgb(255 255 255 / 0.015) 40%, rgb(255 255 255 / 0.01)),
+    color-mix(in oklab, var(--ink-2) 72%, transparent);
+  backdrop-filter: blur(18px) saturate(1.4);
+  -webkit-backdrop-filter: blur(18px) saturate(1.4);
+  border: 1px solid var(--line);
+  box-shadow:
+    inset 0 1px 0 0 rgb(255 255 255 / 0.07),
+    inset 0 -1px 0 0 rgb(0 0 0 / 0.35),
+    0 18px 50px -24px rgb(0 0 0 / 0.8);
+}
+
+/* Solid raised panel for dense content — glass everywhere gets muddy. */
+@utility panel {
+  background: linear-gradient(180deg, color-mix(in oklab, var(--ink-3) 70%, var(--ink-2)), var(--ink-2));
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-lift);
+}
+
+@utility tabular {
+  font-variant-numeric: tabular-nums slashed-zero;
+  font-feature-settings: "tnum" 1, "zero" 1;
+}
+
+@utility text-spark {
+  background: linear-gradient(180deg, #fff1c9 0%, var(--spark) 45%, var(--spark-2) 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+@utility text-accent-gradient {
+  background: linear-gradient(100deg, var(--accent-2), var(--accent) 55%, color-mix(in oklab, var(--accent) 60%, white));
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+/* A moving specular sweep — used on premium surfaces and skeletons. */
+@utility sheen {
+  background-image: linear-gradient(110deg, transparent 30%, rgb(255 255 255 / 0.08) 45%, rgb(255 255 255 / 0.16) 50%, rgb(255 255 255 / 0.08) 55%, transparent 70%);
+  background-size: 250% 100%;
+  animation: var(--animate-shimmer);
+}
+
+@utility hairline-x {
+  background: linear-gradient(90deg, transparent, var(--line-strong) 20%, var(--line-strong) 80%, transparent);
+  height: 1px;
+}
+
+/* Ambient aurora behind app chrome. */
+@utility aurora {
+  background:
+    radial-gradient(60% 50% at 15% 0%, color-mix(in oklab, var(--accent) 16%, transparent), transparent 70%),
+    radial-gradient(50% 40% at 90% 10%, color-mix(in oklab, var(--accent-2) 10%, transparent), transparent 70%),
+    radial-gradient(70% 60% at 50% 110%, color-mix(in oklab, var(--accent) 8%, transparent), transparent 70%);
+}
+
+/* ── Reduced motion (§23.13) ───────────────────────────────────────────── */
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+[data-motion="reduced"] *, [data-motion="reduced"] *::before, [data-motion="reduced"] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+}
+
+/* ── Companion idle motion (components/companions) ─────────────────────── */
+@keyframes es-bob { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-7px); } }
+@keyframes es-shadow { 0%, 100% { transform: scaleX(1); opacity: 0.35; } 50% { transform: scaleX(0.86); opacity: 0.22; } }
+@keyframes es-pulse { 0%, 100% { opacity: 0.75; transform: scale(1); } 50% { opacity: 1; transform: scale(1.05); } }
+@keyframes es-blink { 0%, 92%, 100% { transform: scaleY(1); } 95% { transform: scaleY(0.08); } }
+@keyframes es-sway { 0%, 100% { transform: rotate(-4deg); } 50% { transform: rotate(5deg); } }
+@keyframes es-slosh { 0%, 100% { transform: translateX(-12px); } 50% { transform: translateX(12px); } }
+@keyframes es-bubble { 0% { transform: translateY(0); opacity: 0; } 15% { opacity: 0.9; } 100% { transform: translateY(-70px); opacity: 0; } }
+@keyframes es-flicker { 0%, 100% { opacity: 1; } 47% { opacity: 1; } 48% { opacity: 0.45; } 50% { opacity: 1; } 78% { opacity: 0.7; } 79% { opacity: 1; } }
+@keyframes es-orbit { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+@keyframes es-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+@keyframes es-ring { 0%, 100% { opacity: 0.35; transform: scale(1); } 50% { opacity: 0.7; transform: scale(1.04); } }
+@keyframes es-flap { 0%, 100% { transform: scaleY(1); } 50% { transform: scaleY(0.55); } }
+@keyframes es-mote { 0%, 100% { transform: translate(0, 0); opacity: 0.2; } 50% { transform: translate(4px, -12px); opacity: 1; } }
+@keyframes es-poster { 0%, 100% { opacity: 0.92; filter: brightness(0.96); } 50% { opacity: 1; filter: brightness(1.04); } }
+@keyframes es-art-drift { 0%, 100% { transform: translateY(0) rotate(0deg); } 50% { transform: translateY(-3px) rotate(-1.2deg); } }
+@keyframes es-art-gleam { 0%, 100% { opacity: 0.25; transform: translateX(-6px); } 50% { opacity: 0.8; transform: translateX(6px); } }
+/* Growth ring burst (components/ui/GrowthRings) — one-shot shockwave. */
+@keyframes es-ring-burst { 0% { opacity: 0.8; transform: scale(0.55); } 100% { opacity: 0; transform: scale(1.45); } }
+.es-ring-burst { animation: es-ring-burst 0.85s var(--ease-out-expo, cubic-bezier(0.22, 1, 0.36, 1)) both; }
+/* Frame Studio (components/rewards/FrameStudio) */
+@keyframes es-frame-rotate { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+.es-frame-orbit { animation: es-frame-rotate 9s linear infinite; }
+.es-frame-art { filter: drop-shadow(0 0 10px color-mix(in oklab, var(--accent) 25%, transparent)); }
+/* Game tile idle motion (components/arena/GameArt) */
+@keyframes es-art-idle { 0%, 100% { transform: translateY(0) scale(1); } 50% { transform: translateY(-2px) scale(1.04); } }
+.es-art-idle { animation: es-art-idle 3.2s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) { .es-art-idle { animation: none; } }

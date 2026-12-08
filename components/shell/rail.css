@@ -1,0 +1,171 @@
+/* ──────────────────────────────────────────────────────────────────────────
+   App rail — collapsible navigation. Three behaviours:
+     no attribute  → follows the breakpoint (76px icons, 232px from xl)
+     data-collapsed="1" → compact everywhere
+     data-collapsed="0" → labelled everywhere
+   The attribute is only set after the stored preference is read, so the
+   server-rendered markup and the first client paint always agree.
+   ────────────────────────────────────────────────────────────────────────── */
+
+.es-rail {
+  --rail-w: 76px;
+  position: sticky;
+  width: var(--rail-w);
+  transition: width 0.34s var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
+}
+
+@media (min-width: 1280px) {
+  .es-rail {
+    --rail-w: 232px;
+  }
+}
+
+.es-rail[data-collapsed="1"] {
+  --rail-w: 76px;
+}
+
+.es-rail[data-collapsed="0"] {
+  --rail-w: 232px;
+}
+
+.es-rail-head {
+  display: flex;
+  align-items: center;
+  margin-bottom: 26px;
+}
+
+.es-rail-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 6px 10px;
+  border-radius: 12px;
+}
+
+.es-rail[data-collapsed="1"] .es-rail-brand {
+  margin-inline: auto;
+  padding-inline: 4px;
+}
+
+/* Labels (and the lock glyph) appear only when the rail is wide enough. */
+.es-rail-label,
+.es-rail-lock {
+  display: none;
+}
+
+.es-rail-label {
+  white-space: nowrap;
+  overflow: hidden;
+  opacity: 0;
+  transform: translateX(-4px);
+  transition: opacity 0.2s ease 0.06s, transform 0.24s var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)) 0.04s;
+}
+
+.es-rail-lock {
+  margin-left: auto;
+  align-items: center;
+}
+
+.es-rail[data-collapsed="0"] .es-rail-label {
+  display: inline;
+  opacity: 1;
+  transform: none;
+}
+
+.es-rail[data-collapsed="0"] .es-rail-lock {
+  display: block;
+}
+
+@media (min-width: 1280px) {
+  .es-rail .es-rail-label {
+    display: inline;
+    opacity: 1;
+    transform: none;
+  }
+
+  .es-rail .es-rail-lock {
+    display: block;
+  }
+
+  .es-rail[data-collapsed="1"] .es-rail-label {
+    display: none;
+  }
+
+  .es-rail[data-collapsed="1"] .es-rail-lock {
+    display: none;
+  }
+}
+
+/* Compact rail: icons centred, no horizontal label room. */
+.es-rail[data-collapsed="1"] .es-rail-link {
+  justify-content: center;
+  padding-inline: 0;
+  gap: 0;
+}
+
+.es-rail[data-collapsed="1"] .es-rail-active-bar {
+  left: -12px;
+}
+
+.es-rail-nav {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 4px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: none;
+}
+
+.es-rail-nav::-webkit-scrollbar {
+  display: none;
+}
+
+/* Edge handle: a small tab straddling the rail's right border. */
+.es-rail-toggle {
+  position: absolute;
+  top: 78px;
+  right: -11px;
+  z-index: 30;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 1px solid var(--line-strong);
+  background: color-mix(in oklab, var(--ink-2) 88%, transparent);
+  color: var(--text-3);
+  box-shadow: 0 4px 12px -6px rgb(0 0 0 / 0.9), inset 0 1px 0 rgb(255 255 255 / 0.08);
+  backdrop-filter: blur(10px);
+  opacity: 0.55;
+  transition: opacity 0.2s, color 0.2s, transform 0.24s var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), background 0.2s;
+}
+
+.es-rail:hover .es-rail-toggle,
+.es-rail-toggle:focus-visible {
+  opacity: 1;
+}
+
+.es-rail-toggle:hover {
+  color: var(--text-1);
+  background: color-mix(in oklab, var(--ink-3) 92%, transparent);
+  transform: scale(1.08);
+}
+
+.es-rail-toggle:active {
+  transform: scale(0.96);
+}
+
+/* Labels must never wrap mid-transition. */
+.es-rail-label {
+  max-width: 150px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .es-rail,
+  .es-rail-toggle,
+  .es-rail-label {
+    transition-duration: 0.01ms !important;
+  }
+}
