@@ -11,7 +11,7 @@ import { FormError } from "./FormError";
 
 const initial: ActionState = { ok: false };
 
-export function LoginForm() {
+export function LoginForm({ initialError }: { initialError?: string } = {}) {
   const params = useSearchParams();
   const [state, action, pending] = useActionState(signInAction, initial);
   const [show, setShow] = useState(false);
@@ -51,7 +51,7 @@ export function LoginForm() {
         <input type="checkbox" name="remember" defaultChecked className="size-4 rounded accent-[var(--accent)]" />
         Keep me signed in for 30 days
       </label>
-      <FormError message={state.error ?? linkError} />
+      <FormError message={state.error ?? linkError ?? initialError} />
       <Button type="submit" size="lg" className="mt-2 w-full" loading={pending}>
         Log in
       </Button>
