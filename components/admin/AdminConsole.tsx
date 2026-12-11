@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useRef, useState, useTransition, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, useTransition, type ReactNode } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
   Activity,
@@ -14,47 +14,70 @@ import {
   Flag,
   Gauge,
   Gamepad2,
+  Gift,
   History,
   Layers,
   Loader2,
   LogOut,
+  Megaphone,
   RefreshCw,
   Search,
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
+  Timer,
   Users,
   X,
 } from "lucide-react";
 import {
   adjustSparkAction,
   adminSignOutAction,
+  broadcastAction,
   getAdminData,
+  listCatalogAction,
+  listUsersAction,
   reconcileLedgerAction,
   resolveReportAction,
   reviewSubmissionAction,
-  searchUsersAction,
   setBanAction,
   updateConfigAction,
   updateGameAction,
+  updateLootTableAction,
+  updateRewardItemAction,
   type AdminAuditRow,
   type AdminConfigRow,
   type AdminData,
   type AdminGameRow,
-  type AdminUserRow,
+  type AdminItemRow,
+  type AdminUserFull,
+  type RosterResult,
+  userOverviewAction,
+  type UserOverview,
 } from "@/app/admin/actions";
-import { generatePoolAction, getTaskPoolAction, removeDuplicatesAction, type TaskPoolData } from "@/app/admin/task-pool-actions";
+import {
+  clearTodayTasksAction,
+  forceAssignTaskAction,
+  generatePoolAction,
+  getTaskPoolAction,
+  grantItemAction,
+  removeDuplicatesAction,
+  setSelfExclusionAction,
+  setStreakAction,
+  updateTemplateAction,
+  type TaskPoolData,
+} from "@/app/admin/task-pool-actions";
 import { formatSpark } from "@/lib/economy/format";
+import type { PoolTemplateRow } from "@/lib/tasks/dedupe";
 import { cn } from "@/lib/cn";
 
 /**
- * The staff console. Seven rooms, one rail. Everything rendered here was
- * returned by getAdminData(), which only runs for an account whose app_role
- * cleared the gate — and every mutation below re-checks the same role in the
- * database before it lands.
+ * The staff console. Nine rooms, one rail. Everything rendered here was
+ * returned by getAdminData() or the roster/catalog loaders, which only run
+ * for an account whose app_role cleared the gate — and every mutation below
+ * re-checks the same role in the database before it lands.
  */
 
-type Tab = "overview" | "users" | "pool" | "submissions" | "reports" | "economy" | "games" | "audit";
+type Tab = "overview" | "users" | "pool" | "submissions" | "reports" | "economy" | "games" | "rewards" | "audit";
 
 const TABS: { id: Tab; label: string; icon: typeof Gauge; min?: "owner" | "moderator" }[] = [
   { id: "overview", label: "Overview", icon: Gauge },
@@ -64,10 +87,13 @@ const TABS: { id: Tab; label: string; icon: typeof Gauge; min?: "owner" | "moder
   { id: "reports", label: "Reports", icon: Flag },
   { id: "economy", label: "Economy", icon: Coins, min: "owner" },
   { id: "games", label: "Tables", icon: Gamepad2, min: "owner" },
+  { id: "rewards", label: "Rewards", icon: Gift, min: "owner" },
   { id: "audit", label: "Audit", icon: History },
 ];
 
 const RANK = { support: 1, moderator: 2, owner: 3 } as const;
+
+
 
 export function AdminConsole({ initial }: { initial: AdminData }) {
   const [tab, setTab] = useState<Tab>("overview");
@@ -108,7 +134,7 @@ export function AdminConsole({ initial }: { initial: AdminData }) {
 
           <nav aria-label="Console sections" className="grid grid-cols-2 gap-1.5 sm:grid-cols-4 lg:grid-cols-1">
             {TABS.filter((t) => !t.min || can(t.min)).map((t) => {
-              const locked = t.id === "economy" || t.id === "games" ? !can("owner") : false;
+              const locked = (t.id === "economy" || t.id === "games" || t.id === "rewards") && !can("owner");
               const count = t.id === "submissions" ? data.submissions?.length : t.id === "reports" ? data.reports?.length : undefined;
               return (
                 <button
@@ -157,12 +183,13 @@ export function AdminConsole({ initial }: { initial: AdminData }) {
             <h1 className="font-display text-3xl font-semibold tracking-tight">{TABS.find((t) => t.id === tab)?.label}</h1>
             <p className="mt-1 text-xs text-text-3">
               {tab === "overview" && "The whole world in one page — circulation, flow, queues and integrity."}
-              {tab === "users" && "Search any grower, adjust their Spark, suspend or restore the account."}
+              {tab === "users" && "Every grower on one page: balances, streaks, moderation state and direct controls."}
               {tab === "pool" && "The shared curriculum: what is in line, what AI just wrote, and what repeats itself."}
-              {tab === "submissions" && "Proofs waiting on a human. Approving pays exactly on the player path."}
+              {tab === "submissions" && "Proofs waiting on a human, with the model's own verdict attached."}
               {tab === "reports" && "Community reports, oldest first."}
               {tab === "economy" && "Every faucet and sink constant, live-editable and versioned."}
               {tab === "games" && "Open or close a table and move its limits, without a deploy."}
+              {tab === "rewards" && "Prices, tier gates, supplies and case odds — live, audited, versioned."}
               {tab === "audit" && "Append-only. Nothing here can be edited or deleted."}
             </p>
           </div>
@@ -176,12 +203,13 @@ export function AdminConsole({ initial }: { initial: AdminData }) {
         <AnimatePresence mode="wait">
           <motion.div key={tab} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -4 }} transition={{ duration: 0.2 }}>
             {tab === "overview" && <Overview data={data} onJump={setTab} onSay={say} onRefresh={refresh} />}
-            {tab === "users" && <People onSay={say} onRefresh={refresh} canModerate={can("moderator")} canGrant={can("owner")} />}
-            {tab === "pool" && <TaskPool onSay={say} />}
+            {tab === "users" && <People say={say} refresh={refresh} canModerate={can("moderator")} canGrant={can("owner")} isOwner={can("owner")} />}
+            {tab === "pool" && <TaskPool onSay={say} canModerate={can("moderator")} />}
             {tab === "submissions" && <Reviews data={data} onSay={say} onRefresh={refresh} />}
             {tab === "reports" && <Reports data={data} onSay={say} onRefresh={refresh} />}
             {tab === "economy" && <Economy data={data} onSay={say} onRefresh={refresh} />}
             {tab === "games" && <Tables data={data} onSay={say} onRefresh={refresh} />}
+            {tab === "rewards" && <Rewards onSay={say} onRefresh={refresh} />}
             {tab === "audit" && <Audit data={data} />}
           </motion.div>
         </AnimatePresence>
@@ -294,7 +322,68 @@ function Overview({ data, onJump, onSay, onRefresh }: { data: AdminData; onJump:
           </ul>
         </Panel>
       </div>
+
+      <BroadcastCard onSay={onSay} />
     </div>
+  );
+}
+
+function BroadcastCard({ onSay }: { onSay: (t: "ok" | "bad", s: string) => void }) {
+  const [title, setTitle] = useState("");
+  const [body, setBody] = useState("");
+  const [pending, start] = useTransition();
+  const [confirming, setConfirming] = useState(false);
+
+  const send = () =>
+    start(async () => {
+      const r = await broadcastAction({ title, body, kind: "system" });
+      if (!r.ok) return onSay("bad", r.error);
+      onSay("ok", `Sent to ${r.recipients} grower${r.recipients === 1 ? "" : "s"}.`);
+      setTitle("");
+      setBody("");
+      setConfirming(false);
+    });
+
+  return (
+    <Panel title="Broadcast" hint="Owner · every member sees it">
+      <div className="mt-3 grid gap-2">
+        <input
+          value={title}
+          onChange={(e) => setTitle(e.target.value)}
+          maxLength={120}
+          placeholder="Title — e.g. Double-Spark weekend starts Friday"
+          className="rounded-xl border border-line bg-ink-1 px-3.5 py-2.5 text-sm outline-none placeholder:text-text-3 focus:border-accent/50"
+        />
+        <textarea
+          value={body}
+          onChange={(e) => setBody(e.target.value)}
+          maxLength={600}
+          rows={3}
+          placeholder="What should everyone know? It lands in their notifications."
+          className="resize-y rounded-xl border border-line bg-ink-1 px-3.5 py-2.5 text-sm outline-none placeholder:text-text-3 focus:border-accent/50"
+        />
+        <div className="flex items-center justify-between gap-3">
+          <p className="text-[0.625rem] text-text-3">The send is audited with its recipient count.</p>
+          {confirming ? (
+            <span className="flex items-center gap-2">
+              <button type="button" disabled={pending || !title || !body} onClick={send} className="rounded-xl bg-accent px-4 py-2 text-xs font-bold text-[var(--accent-ink)] hover:brightness-110 disabled:opacity-40">
+                {pending ? "Sending…" : "Send to everyone"}
+              </button>
+              <button type="button" onClick={() => setConfirming(false)} className="px-2 text-xs text-text-3 hover:text-text-1">Cancel</button>
+            </span>
+          ) : (
+            <button
+              type="button"
+              disabled={!title || !body}
+              onClick={() => setConfirming(true)}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-accent/15 px-4 py-2 text-xs font-bold text-accent hover:bg-accent/25 disabled:opacity-40"
+            >
+              <Megaphone className="size-3.5" aria-hidden /> Broadcast
+            </button>
+          )}
+        </div>
+      </div>
+    </Panel>
   );
 }
 
@@ -384,124 +473,423 @@ function QueueRow({ label, n, onClick }: { label: string; n: number; onClick?: (
   );
 }
 
-/* ── People ─────────────────────────────────────────────────────────────── */
+/* ── People: the roster ─────────────────────────────────────────────────── */
 
-function People({ onSay, onRefresh, canModerate, canGrant }: { onSay: (t: "ok" | "bad", s: string) => void; onRefresh: () => void; canModerate: boolean; canGrant: boolean }) {
+type SortKey = "newest" | "oldest" | "balance" | "lifetime" | "streak" | "banned";
+
+const SORTS: { id: SortKey; label: string }[] = [
+  { id: "newest", label: "Newest" },
+  { id: "oldest", label: "Oldest" },
+  { id: "balance", label: "Balance" },
+  { id: "lifetime", label: "Lifetime" },
+  { id: "streak", label: "Streak" },
+  { id: "banned", label: "Suspended" },
+];
+
+function People({ say, refresh, canModerate, canGrant, isOwner }: { say: (t: "ok" | "bad", s: string) => void; refresh: () => void; canModerate: boolean; canGrant: boolean; isOwner: boolean }) {
+  const [roster, setRoster] = useState<RosterResult | null>(null);
   const [query, setQuery] = useState("");
-  const [rows, setRows] = useState<AdminUserRow[] | null>(null);
+  const [sort, setSort] = useState<SortKey>("newest");
+  const [loading, setLoading] = useState(true);
+  const [offset, setOffset] = useState(0);
   const [open, setOpen] = useState<string | null>(null);
-  const [pending, start] = useTransition();
+  const limit = 25;
+  const sayRef = useRef(say);
+  useEffect(() => {
+    sayRef.current = say;
+  });
 
-  const search = () =>
-    start(async () => {
-      const r = await searchUsersAction(query.trim());
-      if (!r.ok) return onSay("bad", r.error);
-      setRows(r.rows);
-    });
+  const load = async (o: number, s: SortKey, q: string) => {
+    setLoading(true);
+    const r = await listUsersAction({ query: q || undefined, sort: s, limit, offset: o });
+    if (r.ok) setRoster(r.data);
+    else sayRef.current("bad", r.error);
+    setLoading(false);
+  };
+
+  useEffect(() => {
+    // Mount read: every setState happens after an await, so the effect body
+    // itself never cascades.
+    let alive = true;
+    void (async () => {
+      const r = await listUsersAction({ sort: "newest", limit, offset: 0 });
+      if (!alive) return;
+      if (r.ok) setRoster(r.data);
+      else sayRef.current("bad", r.error);
+      setLoading(false);
+    })();
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const applySort = (s: SortKey) => {
+    setSort(s);
+    setOffset(0);
+    void load(0, s, query);
+  };
+  const applySearch = () => {
+    setOffset(0);
+    void load(0, sort, query);
+  };
+  const goto = (o: number) => {
+    setOffset(o);
+    void load(o, sort, query);
+  };
+
+  const total = roster?.total ?? 0;
+  const page = Math.floor(offset / limit) + 1;
+  const pages = Math.max(1, Math.ceil(total / limit));
 
   return (
     <div className="space-y-4">
-      <div className="flex gap-2">
-        <label className="flex min-w-0 flex-1 items-center gap-2 rounded-xl border border-line-strong bg-ink-1 px-3 focus-within:border-accent/50">
+      <div className="flex flex-wrap items-center gap-2">
+        <label className="flex min-w-52 flex-1 items-center gap-2 rounded-xl border border-line-strong bg-ink-1 px-3 focus-within:border-accent/50">
           <Search className="size-4 shrink-0 text-text-3" aria-hidden />
           <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && search()}
-            placeholder="Search by username…"
-            className="w-full bg-transparent py-3 text-sm text-text-1 outline-none placeholder:text-text-3"
+            onKeyDown={(e) => e.key === "Enter" && applySearch()}
+            placeholder="Search by name or username…"
+            className="w-full bg-transparent py-2.5 text-sm text-text-1 outline-none placeholder:text-text-3"
           />
         </label>
-        <button type="button" onClick={search} disabled={pending} className="rounded-xl bg-accent px-5 text-sm font-bold text-[var(--accent-ink)] hover:brightness-110 disabled:opacity-50">
+        <button type="button" onClick={applySearch} disabled={loading} className="rounded-xl bg-accent px-4 py-2.5 text-sm font-bold text-[var(--accent-ink)] hover:brightness-110 disabled:opacity-50">
           Search
         </button>
+        <div className="flex items-center gap-1 rounded-xl border border-line bg-ink-2/40 p-1" role="group" aria-label="Sort">
+          {SORTS.map((s) => (
+            <button
+              key={s.id}
+              type="button"
+              onClick={() => applySort(s.id)}
+              className={cn("rounded-lg px-2.5 py-1.5 text-[0.6875rem] font-semibold transition-colors", sort === s.id ? "bg-accent text-[var(--accent-ink)]" : "text-text-3 hover:text-text-1")}
+            >
+              {s.label}
+            </button>
+          ))}
+        </div>
       </div>
 
-      {!rows && <Empty icon={Users} title="Find someone" body="Two characters of a username is enough. Balances and moderation state load with the row." />}
-      {rows?.length === 0 && <Empty icon={Search} title="No match" body={`Nobody matches “${query}”.`} />}
+      <p className="text-xs text-text-3" aria-live="polite">
+        {loading ? "Loading…" : `${total.toLocaleString()} member${total === 1 ? "" : "s"} · page ${page} of ${pages}`}
+      </p>
 
       <ul className="space-y-2">
-        {rows?.map((u) => (
+        {(roster?.rows ?? []).map((u) => (
           <li key={u.id} className={cn("rounded-2xl border p-4", u.bannedUntil ? "border-danger/40 bg-danger/[0.06]" : "border-line bg-ink-1/60")}>
             <div className="flex flex-wrap items-center gap-3">
               <Link href={`/u/${u.username}`} className="min-w-0 flex-1">
                 <p className="truncate text-sm font-semibold">
                   {u.displayName} <span className="text-xs font-normal text-text-3">@{u.username}</span>
+                  {u.shadowBanned && <span className="ml-1.5 rounded bg-warn/10 px-1.5 py-0.5 text-[0.5625rem] font-bold uppercase text-warn">shadow</span>}
                 </p>
                 <p className="tabular mt-0.5 text-xs text-text-3">
-                  tier {u.tier} · {formatSpark(u.lifetime)} lifetime · {formatSpark(u.balance)} balance · {u.streak}d streak
+                  tier {u.tier + 1} · {formatSpark(u.balance)} balance · {formatSpark(u.lifetimePoints)} lifetime · {u.streakCurrent}d streak · {u.verifiedTasks} verified
                   {u.bannedUntil && <span className="ml-1 font-semibold text-danger"> · suspended to {new Date(u.bannedUntil).toLocaleDateString()}</span>}
                 </p>
               </Link>
-              <button type="button" onClick={() => setOpen(open === u.id ? null : u.id)} className="rounded-xl border border-line bg-ink-2 px-3 py-1.5 text-xs font-semibold text-text-2 hover:text-text-1">
-                {open === u.id ? "Close" : "Actions"}
+              <button
+                type="button"
+                onClick={() => setOpen(open === u.id ? null : u.id)}
+                className="rounded-xl border border-line bg-ink-2 px-3 py-1.5 text-xs font-semibold text-text-2 hover:text-text-1"
+              >
+                {open === u.id ? "Close" : "Manage"}
               </button>
             </div>
             <AnimatePresence>
-              {open === u.id && <UserActions user={u} onSay={onSay} onRefresh={onRefresh} canModerate={canModerate} canGrant={canGrant} />}
+              {open === u.id && (
+                <UserPanel
+                  userId={u.id}
+                  say={say}
+                  refresh={refresh}
+                  reload={() => void load(offset, sort, query)}
+                  canModerate={canModerate}
+                  canGrant={canGrant}
+                  isOwner={isOwner}
+                />
+              )}
             </AnimatePresence>
           </li>
         ))}
       </ul>
+
+      {pages > 1 && (
+        <div className="flex items-center justify-center gap-3 pt-2">
+          <button type="button" disabled={offset === 0 || loading} onClick={() => goto(Math.max(0, offset - limit))} className="rounded-xl border border-line px-4 py-2 text-xs font-semibold text-text-2 hover:text-text-1 disabled:opacity-40">
+            ← Previous
+          </button>
+          <span className="tabular text-xs text-text-3">{page} / {pages}</span>
+          <button type="button" disabled={offset + limit >= total || loading} onClick={() => goto(offset + limit)} className="rounded-xl border border-line px-4 py-2 text-xs font-semibold text-text-2 hover:text-text-1 disabled:opacity-40">
+            Next →
+          </button>
+        </div>
+      )}
     </div>
   );
 }
 
-function UserActions({ user, onSay, onRefresh, canModerate, canGrant }: { user: AdminUserRow; onSay: (t: "ok" | "bad", s: string) => void; onRefresh: () => void; canModerate: boolean; canGrant: boolean }) {
+function UserPanel({
+  userId,
+  say,
+  refresh,
+  reload,
+  canModerate,
+  canGrant,
+  isOwner,
+}: {
+  userId: string;
+  say: (t: "ok" | "bad", s: string) => void;
+  refresh: () => void;
+  reload: () => void;
+  canModerate: boolean;
+  canGrant: boolean;
+  isOwner: boolean;
+}) {
+  const [ov, setOv] = useState<UserOverview | null>(null);
+  const [loading, setLoading] = useState(true);
   const [amount, setAmount] = useState("100");
   const [note, setNote] = useState("");
   const [days, setDays] = useState("7");
-  const [reason, setReason] = useState("");
+  const [banReason, setBanReason] = useState("");
+  const [streak, setStreak] = useState("");
+  const [catalog, setCatalog] = useState<AdminItemRow[] | null>(null);
+  const [itemId, setItemId] = useState("");
+  const [itemQty, setItemQty] = useState("1");
   const [pending, start] = useTransition();
+
+  useEffect(() => {
+    let alive = true;
+    void (async () => {
+      const [o, c] = await Promise.all([userOverviewAction(userId), listCatalogAction()]);
+      if (!alive) return;
+      if (o.ok) {
+        setOv(o.data);
+        if (o.data.profile) setStreak(String(o.data.profile.streakCurrent));
+      } else say("bad", o.error);
+      if (c.ok) {
+        const sellable = c.items.filter((i) => i.type !== "loot_box");
+        setCatalog(sellable);
+        setItemId(sellable[0]?.id ?? "");
+      }
+      setLoading(false);
+    })();
+    return () => {
+      alive = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [userId]);
 
   const adjust = (sign: 1 | -1) =>
     start(async () => {
-      const r = await adjustSparkAction({ userId: user.id, amount: sign * Math.abs(Number(amount) || 0), note });
-      if (!r.ok) return onSay("bad", r.error);
-      onSay("ok", `${sign > 0 ? "Granted" : "Revoked"} ${Math.abs(Number(amount) || 0)} Spark.`);
-      onRefresh();
+      const r = await adjustSparkAction({ userId, amount: sign * Math.abs(Number(amount) || 0), note: note || (sign > 0 ? "Support grant by staff" : "Correction by staff") });
+      if (!r.ok) return say("bad", r.error);
+      say("ok", `${sign > 0 ? "Granted" : "Revoked"} ${Math.abs(Number(amount) || 0)} — the ledger records it as an adjustment by staff.`);
+      void loadAll();
     });
 
   const ban = (n: number) =>
     start(async () => {
-      const r = await setBanAction({ userId: user.id, days: n, reason: reason || undefined });
-      if (!r.ok) return onSay("bad", r.error);
-      onSay("ok", n === 0 ? "Account restored." : `Suspended for ${n} days.`);
-      onRefresh();
+      const r = await setBanAction({ userId, days: n, reason: banReason || undefined });
+      if (!r.ok) return say("bad", r.error);
+      say("ok", n === 0 ? "Account restored." : `Suspended for ${n} days.`);
+      void loadAll();
     });
+
+  const setStreakNow = () =>
+    start(async () => {
+      const r = await setStreakAction({ userId, streak: Number(streak) || 0 });
+      if (!r.ok) return say("bad", r.error);
+      say("ok", `Streak set to ${Number(streak) || 0}.`);
+      void loadAll();
+    });
+
+  const clearDay = () =>
+    start(async () => {
+      const r = await clearTodayTasksAction({ userId });
+      if (!r.ok) return say("bad", r.error);
+      say("ok", `${r.expired} unfinished task${r.expired === 1 ? "" : "s"} expired.`);
+      void loadAll();
+    });
+
+  const grant = () =>
+    start(async () => {
+      if (!itemId) return say("bad", "Pick an item first.");
+      const r = await grantItemAction({ userId, itemId, quantity: Number(itemQty) || 1 });
+      if (!r.ok) return say("bad", r.error);
+      say("ok", "Item granted — they'll see a gift notification.");
+      void loadAll();
+    });
+
+  const exclude = (n: number) =>
+    start(async () => {
+      const r = await setSelfExclusionAction({ userId, days: n });
+      if (!r.ok) return say("bad", r.error);
+      say("ok", n === 0 ? "Self-exclusion lifted." : `Arena locked for ${n} days.`);
+      void loadAll();
+    });
+
+  function loadAll() {
+    void (async () => {
+      const o = await userOverviewAction(userId);
+      if (o.ok) setOv(o.data);
+      reload();
+      refresh();
+    })();
+  }
+
+  const t = ov?.tasks ?? {};
+  const taskSummary = Object.entries(t)
+    .map(([k, n]) => `${k} ${n}`)
+    .join(" · ");
 
   return (
     <motion.div initial={{ height: 0, opacity: 0 }} animate={{ height: "auto", opacity: 1 }} exit={{ height: 0, opacity: 0 }} className="overflow-hidden">
-      <div className="mt-3 space-y-3 border-t border-line pt-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <input value={amount} onChange={(e) => setAmount(e.target.value)} inputMode="numeric" aria-label="Spark amount" className="tabular w-24 rounded-lg border border-line bg-ink-1 px-2.5 py-2 text-sm outline-none focus:border-accent/50" />
-          <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Reason (5+ characters, on the ledger)" className="min-w-0 flex-1 rounded-lg border border-line bg-ink-1 px-2.5 py-2 text-sm outline-none placeholder:text-text-3 focus:border-accent/50" />
-          <button type="button" disabled={pending || !canGrant} onClick={() => adjust(1)} title={canGrant ? undefined : "Owner only"} className="rounded-lg bg-accent/15 px-3 py-2 text-xs font-bold text-accent hover:bg-accent/25 disabled:opacity-40">
-            <Sparkles className="mr-1 inline size-3" aria-hidden /> Grant
-          </button>
-          <button type="button" disabled={pending || !canGrant} onClick={() => adjust(-1)} className="rounded-lg bg-danger/10 px-3 py-2 text-xs font-bold text-danger hover:bg-danger/20 disabled:opacity-40">
-            Revoke
-          </button>
-        </div>
+      <div className="mt-3 space-y-4 border-t border-line pt-3">
+        {loading || !ov ? (
+          <div className="flex items-center gap-2 py-4 text-xs text-text-3">
+            <Loader2 className="size-3.5 animate-spin" aria-hidden /> Loading profile…
+          </div>
+        ) : (
+          <>
+            {/* Snapshot */}
+            <div className="grid gap-2 text-xs sm:grid-cols-3 lg:grid-cols-6">
+              <Snap label="Balance" value={formatSpark(ov.wallet?.balance ?? 0)} />
+              <Snap label="Locked" value={formatSpark(ov.wallet?.locked ?? 0)} />
+              <Snap label="Lifetime" value={formatSpark(ov.profile?.lifetimePoints ?? 0)} />
+              <Snap label="Streak (best)" value={`${ov.profile?.streakCurrent ?? 0} (${ov.profile?.streakBest ?? 0})`} />
+              <Snap label="Arena 24h" value={`${formatSpark(ov.arena24h?.stake ?? 0)} / ${formatSpark(ov.arena24h?.payout ?? 0)}`} />
+              <Snap label="Posts" value={String(ov.posts)} />
+            </div>
+            <p className="text-[0.625rem] text-text-3">
+              Tasks — {taskSummary || "none yet"}
+              {ov.profile?.selfExcludedUntil && new Date(ov.profile.selfExcludedUntil) > new Date() && ` · arena excluded to ${new Date(ov.profile.selfExcludedUntil).toLocaleDateString()}`}
+            </p>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <input value={days} onChange={(e) => setDays(e.target.value)} inputMode="numeric" aria-label="Suspension days" className="tabular w-24 rounded-lg border border-line bg-ink-1 px-2.5 py-2 text-sm outline-none focus:border-accent/50" />
-          <input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Suspension reason" className="min-w-0 flex-1 rounded-lg border border-line bg-ink-1 px-2.5 py-2 text-sm outline-none placeholder:text-text-3 focus:border-accent/50" />
-          {user.bannedUntil ? (
-            <button type="button" disabled={pending || !canModerate} onClick={() => ban(0)} className="rounded-lg border border-line px-3 py-2 text-xs font-semibold text-text-2 hover:text-text-1 disabled:opacity-40">
-              <Ban className="mr-1 inline size-3" aria-hidden /> Restore
-            </button>
-          ) : (
-            <button type="button" disabled={pending || !canModerate} onClick={() => ban(Math.max(1, Number(days) || 7))} className="rounded-lg border border-danger/40 px-3 py-2 text-xs font-semibold text-danger hover:bg-danger/10 disabled:opacity-40">
-              Suspend {days || 7}d
-            </button>
-          )}
-        </div>
-        <p className="text-[0.625rem] text-text-3">
-          Grants and revokes land on the append-only ledger and the audit log. Suspension blocks earning and the Arena immediately.
-        </p>
+            {/* Spark */}
+            <Section title="Spark" note="Owner only. The ledger records it as an adjustment from staff, with your reason attached.">
+              <input value={amount} onChange={(e) => setAmount(e.target.value)} inputMode="numeric" aria-label="Spark amount" className="tabular w-20 rounded-lg border border-line bg-ink-1 px-2.5 py-2 text-sm outline-none focus:border-accent/50" />
+              <input
+                value={note}
+                onChange={(e) => setNote(e.target.value)}
+                placeholder="Reason (shown on their ledger)"
+                className="min-w-36 flex-1 rounded-lg border border-line bg-ink-1 px-2.5 py-2 text-sm outline-none placeholder:text-text-3 focus:border-accent/50"
+              />
+              <button type="button" disabled={pending || !canGrant} onClick={() => adjust(1)} title={canGrant ? undefined : "Owner only"} className="rounded-lg bg-accent/15 px-3 py-2 text-xs font-bold text-accent hover:bg-accent/25 disabled:opacity-40">
+                <Sparkles className="mr-1 inline size-3" aria-hidden /> Grant
+              </button>
+              <button type="button" disabled={pending || !canGrant} onClick={() => adjust(-1)} title={canGrant ? undefined : "Owner only"} className="rounded-lg bg-danger/10 px-3 py-2 text-xs font-bold text-danger hover:bg-danger/20 disabled:opacity-40">
+                Revoke
+              </button>
+            </Section>
+
+            {/* Moderation */}
+            <Section title="Moderation" note="Suspension blocks earning and the Arena immediately.">
+              {ov.profile?.bannedUntil ? (
+                <button type="button" disabled={pending || !canModerate} onClick={() => ban(0)} className="rounded-lg border border-line px-3 py-2 text-xs font-semibold text-text-2 hover:text-text-1 disabled:opacity-40">
+                  <Ban className="mr-1 inline size-3" aria-hidden /> Restore account
+                </button>
+              ) : (
+                <>
+                  <input value={days} onChange={(e) => setDays(e.target.value)} inputMode="numeric" aria-label="Suspension days" className="tabular w-16 rounded-lg border border-line bg-ink-1 px-2.5 py-2 text-sm outline-none focus:border-accent/50" />
+                  <input value={banReason} onChange={(e) => setBanReason(e.target.value)} placeholder="Reason" className="min-w-36 flex-1 rounded-lg border border-line bg-ink-1 px-2.5 py-2 text-sm outline-none placeholder:text-text-3 focus:border-accent/50" />
+                  <button type="button" disabled={pending || !canModerate} onClick={() => ban(Math.max(1, Number(days) || 7))} className="rounded-lg border border-danger/40 px-3 py-2 text-xs font-semibold text-danger hover:bg-danger/10 disabled:opacity-40">
+                    Suspend {days || 7}d
+                  </button>
+                </>
+              )}
+              <span className="mx-1 text-text-3">·</span>
+              <button type="button" disabled={pending || !canModerate} onClick={() => exclude((ov.profile?.selfExcludedUntil && new Date(ov.profile.selfExcludedUntil) > new Date() ? 0 : 30))} className="rounded-lg border border-line px-3 py-2 text-xs font-semibold text-text-2 hover:text-text-1 disabled:opacity-40" title={canModerate ? undefined : "Moderator+"}>
+                {ov.profile?.selfExcludedUntil && new Date(ov.profile.selfExcludedUntil) > new Date() ? "Lift arena exclusion" : "Exclude from Arena 30d"}
+              </button>
+            </Section>
+
+            {/* Streak + tasks */}
+            <Section title="Streak & line" note="Setting a streak also marks today active. Clearing expires their open day.">
+              <input value={streak} onChange={(e) => setStreak(e.target.value)} inputMode="numeric" aria-label="Streak value" className="tabular w-16 rounded-lg border border-line bg-ink-1 px-2.5 py-2 text-sm outline-none focus:border-accent/50" />
+              <button type="button" disabled={pending || !canModerate} onClick={setStreakNow} className="rounded-lg border border-line px-3 py-2 text-xs font-semibold text-text-2 hover:text-text-1 disabled:opacity-40">
+                <Timer className="mr-1 inline size-3" aria-hidden /> Set streak
+              </button>
+              <button type="button" disabled={pending || !canModerate} onClick={clearDay} className="rounded-lg border border-line px-3 py-2 text-xs font-semibold text-text-2 hover:text-text-1 disabled:opacity-40">
+                Clear today&apos;s tasks
+              </button>
+            </Section>
+
+            {/* Grant item */}
+            <Section title="Grant a cosmetic" note="Lands in their locker with a gift notification. No Spark moves.">
+              <select value={itemId} onChange={(e) => setItemId(e.target.value)} className="max-w-52 flex-1 rounded-lg border border-line bg-ink-1 px-2.5 py-2 text-xs outline-none focus:border-accent/50" aria-label="Item">
+                {(catalog ?? []).map((i) => (
+                  <option key={i.id} value={i.id}>
+                    {i.name} · {i.rarity}
+                  </option>
+                ))}
+              </select>
+              <input value={itemQty} onChange={(e) => setItemQty(e.target.value)} inputMode="numeric" aria-label="Quantity" className="tabular w-12 rounded-lg border border-line bg-ink-1 px-2 py-2 text-sm outline-none focus:border-accent/50" />
+              <button type="button" disabled={pending || !canModerate} onClick={grant} className="rounded-lg bg-accent/15 px-3 py-2 text-xs font-bold text-accent hover:bg-accent/25 disabled:opacity-40">
+                <Gift className="mr-1 inline size-3" aria-hidden /> Grant
+              </button>
+            </Section>
+
+            {/* Recent ledger */}
+            {ov.ledger.length > 0 && (
+              <details className="rounded-xl border border-line bg-ink-2/30 px-3 py-2">
+                <summary className="cursor-pointer text-xs font-semibold text-text-2">Recent ledger ({ov.ledger.length})</summary>
+                <ul className="mt-2 space-y-1">
+                  {ov.ledger.map((l) => (
+                    <li key={l.id} className="flex items-center justify-between gap-2 text-[0.6875rem] text-text-3">
+                      <span className="min-w-0 flex-1 truncate">
+                        {new Date(l.createdAt).toLocaleString()} · {l.reason}
+                        {typeof l.metadata?.note === "string" && l.metadata.note ? ` — “${l.metadata.note}”` : ""}
+                      </span>
+                      <span className={cn("tabular font-semibold", l.amount >= 0 ? "text-accent" : "text-danger")}>
+                        {l.amount >= 0 ? "+" : ""}
+                        {formatSpark(l.amount)}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            )}
+
+            {ov.inventory.length > 0 && (
+              <details className="rounded-xl border border-line bg-ink-2/30 px-3 py-2">
+                <summary className="cursor-pointer text-xs font-semibold text-text-2">Locker ({ov.inventory.length})</summary>
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {ov.inventory.map((i) => (
+                    <span key={i.id} className="rounded-lg border border-line bg-ink-1 px-2 py-1 text-[0.625rem] text-text-2">
+                      {i.name} ×{i.quantity} <span className="text-text-3">({i.acquiredVia})</span>
+                    </span>
+                  ))}
+                </div>
+              </details>
+            )}
+
+            <p className="text-[0.625rem] text-text-3">
+              Every action here is written to the append-only audit log. {isOwner ? "You hold the owner role — economy and catalog rooms are open to you." : "Owner-only rooms stay locked for your role."}
+            </p>
+          </>
+        )}
       </div>
     </motion.div>
+  );
+}
+
+function Snap({ label, value }: { label: string; value: string }) {
+  return (
+    <span className="rounded-xl border border-line bg-ink-2/40 px-2.5 py-1.5">
+      <span className="block text-[0.5625rem] uppercase tracking-[0.12em] text-text-3">{label}</span>
+      <span className="tabular text-sm font-semibold text-text-1">{value}</span>
+    </span>
+  );
+}
+
+function Section({ title, note, children }: { title: string; note?: string; children: ReactNode }) {
+  return (
+    <div>
+      <p className="text-[0.5625rem] font-semibold uppercase tracking-[0.16em] text-text-3">{title}</p>
+      <div className="mt-1.5 flex flex-wrap items-center gap-2">{children}</div>
+      {note && <p className="mt-1 text-[0.625rem] text-text-3">{note}</p>}
+    </div>
   );
 }
 
@@ -515,7 +903,7 @@ function Reviews({ data, onSay, onRefresh }: { data: AdminData; onSay: (t: "ok" 
     start(async () => {
       const r = await reviewSubmissionAction({ taskId, approve, note: note || undefined });
       if (!r.ok) return onSay("bad", r.error);
-      onSay("ok", approve ? "Approved — Spark credited." : "Rejected — the grower was notified.");
+      onSay("ok", approve ? "Approved — Spark credited." : "Rejected — the grower was notified with your note.");
       onRefresh();
     });
 
@@ -523,7 +911,7 @@ function Reviews({ data, onSay, onRefresh }: { data: AdminData; onSay: (t: "ok" 
 
   return (
     <div className="space-y-3">
-      <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Review note (optional, attached to the decision)" className="w-full rounded-xl border border-line-strong bg-ink-1 px-4 py-3 text-sm outline-none placeholder:text-text-3 focus:border-accent/50" />
+      <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Review note (optional, attached to the decision and shown to the grower)" className="w-full rounded-xl border border-line-strong bg-ink-1 px-4 py-3 text-sm outline-none placeholder:text-text-3 focus:border-accent/50" />
       <AnimatePresence initial={false}>
         {data.submissions.map((s) => (
           <motion.div key={s.id} layout exit={{ opacity: 0, x: -16 }} className="rounded-2xl border border-line bg-ink-1/60 p-4">
@@ -534,11 +922,16 @@ function Reviews({ data, onSay, onRefresh }: { data: AdminData; onSay: (t: "ok" 
                 </p>
                 <p className="text-xs text-text-3">
                   {new Date(s.submittedAt).toLocaleString()}
-                  {s.aiVerdict && <span className="ml-1.5 rounded bg-warn/10 px-1.5 py-0.5 font-semibold text-warn">AI: {s.aiVerdict}</span>}
+                  {s.aiVerdict && <span className="ml-1.5 rounded bg-warn/10 px-1.5 py-0.5 font-semibold text-warn">AI verdict on file</span>}
                 </p>
               </div>
               {s.proofUrl && (
-                <a href={s.proofUrl} target="_blank" rel="noreferrer" className="rounded-lg border border-line bg-ink-2 px-3 py-1.5 text-xs font-semibold text-text-2 hover:text-text-1">
+                <a
+                  href={apiProofUrl(s.proofUrl)}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="rounded-lg border border-line bg-ink-2 px-3 py-1.5 text-xs font-semibold text-text-2 hover:text-text-1"
+                >
                   Open proof
                 </a>
               )}
@@ -554,6 +947,13 @@ function Reviews({ data, onSay, onRefresh }: { data: AdminData; onSay: (t: "ok" 
       </AnimatePresence>
     </div>
   );
+}
+
+/** Proof paths are bucket paths; the console signs them on demand. */
+function apiProofUrl(path: string): string {
+  if (path.startsWith("http") || path.startsWith("/")) return path;
+  const [bucket, ...rest] = path.split("/");
+  return `/api/admin/proof?bucket=${encodeURIComponent(bucket)}&path=${encodeURIComponent(rest.join("/"))}`;
 }
 
 /* ── Reports ────────────────────────────────────────────────────────────── */
@@ -714,12 +1114,244 @@ function GameRow({ row, onSay, onRefresh }: { row: AdminGameRow; onSay: (t: "ok"
   );
 }
 
-/* ── Audit ──────────────────────────────────────────────────────────────── */
+/* ── Rewards ────────────────────────────────────────────────────────────── */
+
+function Rewards({ onSay, onRefresh }: { onSay: (t: "ok" | "bad", s: string) => void; onRefresh: () => void }) {
+  const [items, setItems] = useState<AdminItemRow[] | null>(null);
+  const [boxes, setBoxes] = useState<(AdminItemRow & { entries: { item_id: string; weight: number; rarity: string }[] })[]>([]);
+  const [loading, setLoading] = useState(true);
+  const sayRef = useRef(onSay);
+  useEffect(() => {
+    sayRef.current = onSay;
+  });
+
+  const load = async () => {
+    setLoading(true);
+    const r = await listCatalogAction();
+    if (r.ok) {
+      setItems(r.items);
+      setBoxes(r.boxes);
+    } else sayRef.current("bad", r.error);
+    setLoading(false);
+  };
+
+  useEffect(() => {
+    let alive = true;
+    void (async () => {
+      const r = await listCatalogAction();
+      if (!alive) return;
+      if (r.ok) {
+        setItems(r.items);
+        setBoxes(r.boxes);
+      } else sayRef.current("bad", r.error);
+      setLoading(false);
+    })();
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  if (loading && !items) {
+    return (
+      <div className="space-y-3">
+        {[0, 1, 2, 3].map((i) => (
+          <div key={i} className="h-20 animate-pulse rounded-2xl border border-line bg-ink-1/60" />
+        ))}
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-4">
+      <Panel title="Catalog" hint={`${items?.length ?? 0} items · owner controls`}>
+        <ul className="mt-3 space-y-2">
+          {(items ?? []).map((i) => (
+            <ItemRow key={i.id} row={i} onSay={onSay} reload={load} onRefresh={onRefresh} />
+          ))}
+        </ul>
+      </Panel>
+
+      <Panel title="Case odds" hint={`${boxes.length} cases`}>
+        <ul className="mt-3 space-y-2">
+          {boxes.map((b) => (
+            <BoxRow key={b.id} row={b} onSay={onSay} reload={load} onRefresh={onRefresh} items={items ?? []} />
+          ))}
+        </ul>
+      </Panel>
+    </div>
+  );
+}
+
+function ItemRow({ row, onSay, onRefresh, reload }: { row: AdminItemRow; onSay: (t: "ok" | "bad", s: string) => void; onRefresh: () => void; reload: () => Promise<void> | void }) {
+  const [open, setOpen] = useState(false);
+  const [price, setPrice] = useState(String(row.price ?? ""));
+  const [purchasable, setPurchasable] = useState(row.purchasable);
+  const [requireTier, setRequireTier] = useState(String(row.requiresTier));
+  const [supply, setSupply] = useState(row.supply === null ? "" : String(row.supply));
+  const [pending, start] = useTransition();
+  void onRefresh;
+
+  const save = () =>
+    start(async () => {
+      const patch: Record<string, unknown> = {};
+      if (Number(price) !== row.price) patch.price = Number(price) || 0;
+      if (purchasable !== row.purchasable) patch.purchasable = purchasable;
+      if (Number(requireTier) !== row.requiresTier) patch.requiresTier = Number(requireTier) || 0;
+      if (row.supply !== null && Number(supply) !== row.supply) patch.supply = Number(supply) || 0;
+      if (Object.keys(patch).length === 0) return onSay("ok", "Nothing changed.");
+      const r = await updateRewardItemAction({ itemId: row.id, ...patch });
+      if (!r.ok) return onSay("bad", r.error);
+      onSay("ok", `${row.name} saved.`);
+      await reload();
+      onRefresh();
+    });
+
+  return (
+    <li className="rounded-2xl border border-line bg-ink-1/60 p-4">
+      <div className="flex flex-wrap items-center gap-3">
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-sm font-semibold">
+            {row.name} <span className="text-[0.625rem] uppercase tracking-wide text-text-3">{row.type} · {row.rarity}</span>
+          </p>
+          <p className="tabular text-[0.6875rem] text-text-3">
+            {row.price === null ? "Not for sale" : `${formatSpark(row.price)} Spark`} · tier {row.requiresTier + 1} gate{row.supply !== null ? ` · ${row.sold}/${row.supply} sold` : ""}
+          </p>
+        </div>
+        <button type="button" onClick={() => setOpen(!open)} className="rounded-xl border border-line bg-ink-2 px-3 py-1.5 text-xs font-semibold text-text-2 hover:text-text-1">
+          {open ? "Close" : "Edit"}
+        </button>
+      </div>
+      <AnimatePresence>
+        {open && (
+          <motion.div initial={{ height: 0, opacity: 0 }} animate={{ height: "auto", opacity: 1 }} exit={{ height: 0, opacity: 0 }} className="overflow-hidden">
+            <div className="mt-3 flex flex-wrap items-end gap-3 border-t border-line pt-3">
+              <label>
+                <span className="block text-[0.5625rem] uppercase tracking-[0.14em] text-text-3">Price (Spark)</span>
+                <input value={price} onChange={(e) => setPrice(e.target.value)} inputMode="numeric" className="tabular mt-1 w-28 rounded-lg border border-line bg-ink-1 px-2.5 py-1.5 text-sm outline-none focus:border-accent/50" />
+              </label>
+              <label>
+                <span className="block text-[0.5625rem] uppercase tracking-[0.14em] text-text-3">Tier gate (0–5)</span>
+                <input value={requireTier} onChange={(e) => setRequireTier(e.target.value)} inputMode="numeric" className="tabular mt-1 w-16 rounded-lg border border-line bg-ink-1 px-2.5 py-1.5 text-sm outline-none focus:border-accent/50" />
+              </label>
+              {row.supply !== null && (
+                <label>
+                  <span className="block text-[0.5625rem] uppercase tracking-[0.14em] text-text-3">Supply</span>
+                  <input value={supply} onChange={(e) => setSupply(e.target.value)} inputMode="numeric" className="tabular mt-1 w-20 rounded-lg border border-line bg-ink-1 px-2.5 py-1.5 text-sm outline-none focus:border-accent/50" />
+                </label>
+              )}
+              <label className="flex items-center gap-1.5 pb-1.5 text-xs text-text-2">
+                <input type="checkbox" checked={purchasable} onChange={(e) => setPurchasable(e.target.checked)} className="size-4 accent-[var(--accent)]" />
+                Buyable
+              </label>
+              <button type="button" disabled={pending} onClick={save} className="ml-auto rounded-lg bg-accent px-3.5 py-2 text-xs font-bold text-[var(--accent-ink)] hover:brightness-110 disabled:opacity-40">
+                {pending ? "Saving…" : "Save"}
+              </button>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </li>
+  );
+}
+
+function BoxRow({
+  row,
+  onSay,
+  onRefresh,
+  reload,
+  items,
+}: {
+  row: AdminItemRow & { entries: { item_id: string; weight: number; rarity: string }[] };
+  onSay: (t: "ok" | "bad", s: string) => void;
+  onRefresh: () => void;
+  reload: () => Promise<void> | void;
+  items: AdminItemRow[];
+}) {
+  const [rows, setRows] = useState(row.entries.map((e) => ({ ...e })));
+  const [pending, start] = useTransition();
+  const addRow = () => {
+    if (items.length === 0) return;
+    setRows((xs) => [...xs, { item_id: items[0].id, weight: 10, rarity: "common" }]);
+  };
+  const total = rows.reduce((a, r) => a + r.weight, 0);
+
+  const save = () =>
+    start(async () => {
+      const r = await updateLootTableAction({ boxId: row.id, entries: rows });
+      if (!r.ok) return onSay("bad", r.error);
+      onSay("ok", `${row.name} odds saved — ${r.entries} entries.`);
+      await reload();
+      onRefresh();
+    });
+
+  return (
+    <li className="rounded-2xl border border-line bg-ink-1/60 p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-sm font-semibold">
+          {row.name} <span className="text-[0.625rem] uppercase tracking-wide text-text-3">{row.price === null ? "—" : formatSpark(row.price)} Spark</span>
+        </p>
+        <button
+          type="button"
+          disabled={pending}
+          onClick={save}
+          className="rounded-lg bg-accent px-3 py-1.5 text-xs font-bold text-[var(--accent-ink)] hover:brightness-110 disabled:opacity-40"
+        >
+          {pending ? "Saving…" : "Save odds"}
+        </button>
+      </div>
+      <div className="mt-3 space-y-1.5">
+        {rows.map((r, idx) => (
+          <div key={idx} className="flex items-center gap-2">
+            <select
+              value={r.item_id}
+              onChange={(e) => setRows((xs) => xs.map((x, i) => (i === idx ? { ...x, item_id: e.target.value } : x)))}
+              className="min-w-0 flex-1 rounded-lg border border-line bg-ink-1 px-2 py-1.5 text-[0.6875rem] outline-none focus:border-accent/50"
+              aria-label={`Entry ${idx + 1} item`}
+            >
+              {items.map((i) => (
+                <option key={i.id} value={i.id}>
+                  {i.name} · {i.rarity}
+                </option>
+              ))}
+            </select>
+            <select
+              value={r.rarity}
+              onChange={(e) => setRows((xs) => xs.map((x, i) => (i === idx ? { ...x, rarity: e.target.value } : x)))}
+              className="w-24 rounded-lg border border-line bg-ink-1 px-2 py-1.5 text-[0.6875rem] outline-none focus:border-accent/50"
+              aria-label={`Entry ${idx + 1} rarity`}
+            >
+              {["common", "uncommon", "rare", "epic", "legendary", "mythic"].map((rr) => (
+                <option key={rr} value={rr}>
+                  {rr}
+                </option>
+              ))}
+            </select>
+            <input
+              value={String(r.weight)}
+              onChange={(e) => setRows((xs) => xs.map((x, i) => (i === idx ? { ...x, weight: Number(e.target.value) || 0 } : x)))}
+              inputMode="numeric"
+              aria-label={`Entry ${idx + 1} weight`}
+              className="tabular w-14 rounded-lg border border-line bg-ink-1 px-2 py-1.5 text-[0.6875rem] outline-none focus:border-accent/50"
+            />
+            <span className="tabular w-9 text-right text-[0.625rem] text-text-3">{total > 0 ? `${Math.round((r.weight / total) * 100)}%` : "—"}</span>
+            <button type="button" onClick={() => setRows((xs) => xs.filter((_, i) => i !== idx))} className="text-text-3 hover:text-danger" aria-label={`Remove entry ${idx + 1}`}>
+              <X className="size-3.5" />
+            </button>
+          </div>
+        ))}
+      </div>
+      <button type="button" onClick={addRow} className="mt-2 rounded-lg border border-line px-2.5 py-1 text-[0.625rem] font-semibold text-text-3 hover:text-text-1">
+        + Add entry
+      </button>
+    </li>
+  );
+}
 
 /* ── Task pool ──────────────────────────────────────────────────────────── */
 
-function TaskPool({ onSay }: { onSay: (t: "ok" | "bad", s: string) => void }) {
+function TaskPool({ onSay, canModerate }: { onSay: (t: "ok" | "bad", s: string) => void; canModerate: boolean }) {
   const [data, setData] = useState<TaskPoolData | null>(null);
+  const [users, setUsers] = useState<AdminUserFull[] | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, start] = useTransition();
   const [count, setCount] = useState(8);
@@ -730,20 +1362,18 @@ function TaskPool({ onSay }: { onSay: (t: "ok" | "bad", s: string) => void }) {
   });
 
   const load = async () => {
-    const r = await getTaskPoolAction();
+    const [r, roster] = await Promise.all([getTaskPoolAction(), listUsersAction({ limit: 30, sort: "newest" })]);
     if (r.ok) setData(r.data);
     else say.current("bad", r.error);
+    if (roster.ok) setUsers(roster.data.rows);
     setLoading(false);
   };
 
   useEffect(() => {
     let alive = true;
     void (async () => {
-      const r = await getTaskPoolAction();
+      await load();
       if (!alive) return;
-      if (r.ok) setData(r.data);
-      else say.current("bad", r.error);
-      setLoading(false);
     })();
     return () => {
       alive = false;
@@ -792,7 +1422,8 @@ function TaskPool({ onSay }: { onSay: (t: "ok" | "bad", s: string) => void }) {
 
       <Panel title="Grow the pool" hint="AI · deduped">
         <p className="mt-1 text-xs text-text-3">
-          New tasks join the end of the line, so someone who joins tomorrow meets them in the same order as everyone else. Repeats are caught before they are ever written.
+          New tasks join the end of the line, so someone who joins tomorrow meets them in the same order as everyone else. Repeats are caught before they are ever written. Assignments top the pool up
+          automatically as people verify.
         </p>
         <div className="mt-3 flex flex-wrap items-center gap-2">
           <div className="flex items-center gap-1 rounded-xl border border-line bg-ink-2/40 p-1">
@@ -801,10 +1432,7 @@ function TaskPool({ onSay }: { onSay: (t: "ok" | "bad", s: string) => void }) {
                 key={n}
                 type="button"
                 onClick={() => setCount(n)}
-                className={cn(
-                  "tabular rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors",
-                  count === n ? "bg-accent text-[var(--accent-ink)]" : "text-text-3 hover:text-text-1",
-                )}
+                className={cn("tabular rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors", count === n ? "bg-accent text-[var(--accent-ink)]" : "text-text-3 hover:text-text-1")}
               >
                 {n}
               </button>
@@ -869,6 +1497,8 @@ function TaskPool({ onSay }: { onSay: (t: "ok" | "bad", s: string) => void }) {
         )}
       </Panel>
 
+      <TemplateEditor templates={data?.recent ?? []} canModerate={canModerate} users={users ?? []} onSay={onSay} reload={load} />
+
       <Panel title="Newest in the line" hint={`${stats?.active ?? 0} active`}>
         <div className="mt-3 space-y-1.5">
           {(data?.recent ?? []).map((t) => (
@@ -886,6 +1516,224 @@ function TaskPool({ onSay }: { onSay: (t: "ok" | "bad", s: string) => void }) {
     </div>
   );
 }
+
+function TemplateEditor({
+  templates,
+  canModerate,
+  users,
+  onSay,
+  reload,
+}: {
+  templates: PoolTemplateRow[];
+  canModerate: boolean;
+  users: AdminUserFull[];
+  onSay: (t: "ok" | "bad", s: string) => void;
+  reload: () => Promise<void> | void;
+}) {
+  const [openId, setOpenId] = useState<string | null>(null);
+  const [assignUser, setAssignUser] = useState("");
+  const [pending, start] = useTransition();
+  const items = useMemo(() => templates, [templates]);
+
+  return (
+    <Panel title="Task editor" hint="Recent 14 · moderator+">
+      <div className="mt-3 space-y-1.5">
+        {items.map((t) => (
+          <div key={t.id} className="rounded-xl border border-line bg-ink-2/40">
+            <div className="flex items-center gap-2 px-3 py-2">
+              <span className="tabular w-10 shrink-0 text-[0.625rem] text-text-3">#{t.pool_seq}</span>
+              <span className="min-w-0 flex-1 truncate text-xs text-text-2">{t.title}</span>
+              <span className="tabular shrink-0 text-[0.625rem] text-text-3">{t.base_points}sp</span>
+              {t.status !== "active" ? (
+                <button
+                  type="button"
+                  disabled={pending || !canModerate}
+                  onClick={() =>
+                    start(async () => {
+                      const r = await updateTemplateAction({ templateId: t.id, status: "active" });
+                      if (!r.ok) return onSay("bad", r.error);
+                      onSay("ok", "Back in the line.");
+                      await reload();
+                    })
+                  }
+                  className="shrink-0 rounded bg-accent/10 px-1.5 py-0.5 text-[0.625rem] font-bold text-accent disabled:opacity-40"
+                  title="Revive into the line"
+                >
+                  {t.status} · revive
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={pending || !canModerate}
+                  onClick={() =>
+                    start(async () => {
+                      const r = await updateTemplateAction({ templateId: t.id, status: "retired" });
+                      if (!r.ok) return onSay("bad", r.error);
+                      onSay("ok", "Retired — no one new sees it.");
+                      await reload();
+                    })
+                  }
+                  className="shrink-0 rounded border border-line px-1.5 py-0.5 text-[0.625rem] font-semibold text-text-3 hover:text-danger disabled:opacity-40"
+                >
+                  retire
+                </button>
+              )}
+              <button type="button" onClick={() => setOpenId(openId === t.id ? null : t.id)} className="shrink-0 rounded border border-line px-1.5 py-0.5 text-[0.625rem] font-semibold text-text-3 hover:text-text-1">
+                {openId === t.id ? "close" : "edit"}
+              </button>
+            </div>
+            <AnimatePresence>
+              {openId === t.id && (
+                <motion.div initial={{ height: 0, opacity: 0 }} animate={{ height: "auto", opacity: 1 }} exit={{ height: 0, opacity: 0 }} className="overflow-hidden">
+                  <TemplateFields template={t} onSay={onSay} reload={reload} canModerate={canModerate} />
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </div>
+        ))}
+      </div>
+
+      {canModerate && (
+        <div className="mt-4 border-t border-line pt-3">
+          <p className="text-[0.5625rem] font-semibold uppercase tracking-[0.16em] text-text-3">Force-assign to a member</p>
+          <div className="mt-1.5 flex flex-wrap items-center gap-2">
+            <select value={assignUser} onChange={(e) => setAssignUser(e.target.value)} className="rounded-lg border border-line bg-ink-1 px-2.5 py-2 text-xs outline-none focus:border-accent/50" aria-label="Member">
+              <option value="">Pick a member…</option>
+              {users.map((u) => (
+                <option key={u.id} value={u.id}>
+                  @{u.username}
+                </option>
+              ))}
+            </select>
+            <AssignButton
+              assignUser={assignUser}
+              items={items}
+              onSay={onSay}
+              reload={reload}
+              pending={pending}
+              start={start}
+            />
+          </div>
+        </div>
+      )}
+    </Panel>
+  );
+}
+
+function AssignButton({
+  assignUser,
+  items,
+  onSay,
+  reload,
+  pending,
+  start,
+}: {
+  assignUser: string;
+  items: { id: string; title: string; status: string }[];
+  onSay: (t: "ok" | "bad", s: string) => void;
+  reload: () => Promise<void> | void;
+  pending: boolean;
+  start: (fn: () => Promise<void>) => void;
+}) {
+  const [tpl, setTpl] = useState("");
+  const active = items.filter((i) => i.status === "active");
+  return (
+    <>
+      <select value={tpl} onChange={(e) => setTpl(e.target.value)} className="min-w-0 flex-1 rounded-lg border border-line bg-ink-1 px-2.5 py-2 text-xs outline-none focus:border-accent/50" aria-label="Task">
+        <option value="">Pick a task…</option>
+        {active.map((i) => (
+          <option key={i.id} value={i.id}>
+            {i.title}
+          </option>
+        ))}
+      </select>
+      <button
+        type="button"
+        disabled={pending || !assignUser || !tpl}
+        onClick={() =>
+          start(async () => {
+            const r = await forceAssignTaskAction({ userId: assignUser, templateId: tpl });
+            if (!r.ok) return onSay("bad", r.error);
+            onSay("ok", r.alreadyToday ? "Already on their line today." : "Assigned — they'll see it in Tasks.");
+            await reload();
+          })
+        }
+        className="rounded-lg bg-accent/15 px-3 py-2 text-xs font-bold text-accent hover:bg-accent/25 disabled:opacity-40"
+      >
+        Assign
+      </button>
+    </>
+  );
+}
+
+function TemplateFields({
+  template,
+  onSay,
+  reload,
+  canModerate,
+}: {
+  template: { id: string; title: string; description: string; proof_hint: string | null; base_points: number; difficulty: number; cooldown_hours: number; co2_grams: number };
+  onSay: (t: "ok" | "bad", s: string) => void;
+  reload: () => Promise<void> | void;
+  canModerate: boolean;
+}) {
+  const [title, setTitle] = useState(template.title);
+  const [description, setDescription] = useState(template.description);
+  const [hint, setHint] = useState(template.proof_hint ?? "");
+  const [points, setPoints] = useState(String(template.base_points));
+  const [difficulty, setDifficulty] = useState(String(template.difficulty));
+  const [cooldown, setCooldown] = useState(String(template.cooldown_hours));
+  const [co2, setCo2] = useState(String(template.co2_grams));
+  const [pending, start] = useTransition();
+
+  const save = () =>
+    start(async () => {
+      const r = await updateTemplateAction({
+        templateId: template.id,
+        title,
+        description,
+        proofHint: hint || undefined,
+        basePoints: Number(points) || undefined,
+        difficulty: Number(difficulty) || undefined,
+        cooldownHours: Number(cooldown) || undefined,
+        co2Grams: Number(co2) || undefined,
+      });
+      if (!r.ok) return onSay("bad", r.error);
+      onSay("ok", "Task saved.");
+      await reload();
+    });
+
+  return (
+    <div className="grid gap-2 px-3 pb-3">
+      <input value={title} onChange={(e) => setTitle(e.target.value)} className="rounded-lg border border-line bg-ink-1 px-2.5 py-2 text-xs outline-none focus:border-accent/50" aria-label="Title" />
+      <textarea value={description} onChange={(e) => setDescription(e.target.value)} rows={2} className="resize-y rounded-lg border border-line bg-ink-1 px-2.5 py-2 text-xs outline-none focus:border-accent/50" aria-label="Description" />
+      <input value={hint} onChange={(e) => setHint(e.target.value)} placeholder="Proof hint" className="rounded-lg border border-line bg-ink-1 px-2.5 py-2 text-xs outline-none placeholder:text-text-3 focus:border-accent/50" />
+      <div className="flex flex-wrap gap-2">
+        <label className="text-[0.5625rem] uppercase tracking-[0.14em] text-text-3">
+          Points
+          <input value={points} onChange={(e) => setPoints(e.target.value)} inputMode="numeric" className="tabular mt-0.5 block w-16 rounded-lg border border-line bg-ink-1 px-2 py-1.5 text-xs text-text-1 outline-none focus:border-accent/50" />
+        </label>
+        <label className="text-[0.5625rem] uppercase tracking-[0.14em] text-text-3">
+          Difficulty
+          <input value={difficulty} onChange={(e) => setDifficulty(e.target.value)} inputMode="numeric" className="tabular mt-0.5 block w-12 rounded-lg border border-line bg-ink-1 px-2 py-1.5 text-xs text-text-1 outline-none focus:border-accent/50" />
+        </label>
+        <label className="text-[0.5625rem] uppercase tracking-[0.14em] text-text-3">
+          Cooldown h
+          <input value={cooldown} onChange={(e) => setCooldown(e.target.value)} inputMode="numeric" className="tabular mt-0.5 block w-16 rounded-lg border border-line bg-ink-1 px-2 py-1.5 text-xs text-text-1 outline-none focus:border-accent/50" />
+        </label>
+        <label className="text-[0.5625rem] uppercase tracking-[0.14em] text-text-3">
+          CO₂ g
+          <input value={co2} onChange={(e) => setCo2(e.target.value)} inputMode="numeric" className="tabular mt-0.5 block w-20 rounded-lg border border-line bg-ink-1 px-2 py-1.5 text-xs text-text-1 outline-none focus:border-accent/50" />
+        </label>
+        <button type="button" disabled={pending || !canModerate} onClick={save} className="ml-auto self-end rounded-lg bg-accent px-3 py-1.5 text-xs font-bold text-[var(--accent-ink)] hover:brightness-110 disabled:opacity-40">
+          {pending ? "Saving…" : "Save task"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/* ── Audit ──────────────────────────────────────────────────────────────── */
 
 function Audit({ data }: { data: AdminData }) {
   if (!data.audit?.length) return <Empty icon={History} title="No entries yet" body="Every staff action appends a row here with before and after snapshots." />;

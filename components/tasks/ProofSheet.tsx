@@ -321,6 +321,11 @@ function Result({ verdict, task, onClose, onRetry }: { verdict: Exclude<ProofVer
           Verified{verdict.confidence !== null ? ` · AI confidence ${verdict.confidence.toFixed(2)}` : ""}
           {task.co2Grams > 0 ? ` · ${formatCo2(task.co2Grams)} CO₂e averted` : ""}
         </p>
+        {verdict.aiReason && (
+          <p className="mx-auto mt-3 max-w-sm text-xs leading-relaxed text-text-3">
+            <ScanLine className="mr-1 inline size-3.5" aria-hidden /> Why it passed: {verdict.aiReason}
+          </p>
+        )}
         {verdict.demo && <p className="mt-2 text-[0.6875rem] text-spark">Demo verdict — the live app verifies on the server.</p>}
         <Button className="mt-6" onClick={onClose}>
           Done
@@ -336,6 +341,11 @@ function Result({ verdict, task, onClose, onRetry }: { verdict: Exclude<ProofVer
         </span>
         <p className="mt-5 font-display text-2xl font-semibold">Under review</p>
         <p className="mx-auto mt-2 max-w-sm text-sm text-text-2">{verdict.message}</p>
+        {verdict.aiReason && (
+          <p className="mx-auto mt-3 max-w-sm rounded-xl border border-info/20 bg-info/[0.06] px-3 py-2 text-xs leading-relaxed text-text-3">
+            What the first check saw: {verdict.aiReason}
+          </p>
+        )}
         <Button className="mt-6" onClick={onClose}>
           Got it
         </Button>
@@ -347,8 +357,13 @@ function Result({ verdict, task, onClose, onRetry }: { verdict: Exclude<ProofVer
       <span className="mx-auto grid size-16 place-items-center rounded-full bg-danger/15 text-danger">
         <X className="size-8" aria-hidden />
       </span>
-      <p className="mt-5 font-display text-2xl font-semibold">Not quite</p>
-      <p className="mx-auto mt-2 max-w-sm text-sm text-text-2">{verdict.reason}</p>
+      <p className="mt-5 font-display text-2xl font-semibold">Not accepted</p>
+      <p className="mx-auto mt-2 max-w-sm rounded-xl border border-danger/25 bg-danger/[0.07] px-3 py-2.5 text-sm leading-relaxed text-text-1">
+        {verdict.reason}
+      </p>
+      {verdict.aiGenerated && (
+        <p className="mx-auto mt-2 max-w-sm text-xs text-danger">Detected as AI-generated or edited · confidence {verdict.aiConfidence?.toFixed(2) ?? "—"}</p>
+      )}
       <div className="mt-6 flex justify-center gap-2">
         <Button variant="ghost" onClick={onClose}>
           Close

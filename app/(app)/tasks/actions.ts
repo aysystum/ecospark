@@ -14,9 +14,9 @@ import { verifyPhotoSubmission } from "@/lib/tasks/photo-verify";
 import { maybeGrowPool } from "@/lib/tasks/pool";
 
 export type ProofVerdict =
-  | { outcome: "verified"; spark: number; confidence: number | null; demo: boolean; wallet?: { balance: number; locked: number } }
-  | { outcome: "review"; message: string; demo: boolean }
-  | { outcome: "rejected"; reason: string; resubmit: boolean; demo: boolean }
+  | { outcome: "verified"; spark: number; confidence: number | null; aiReason?: string | null; demo: boolean; wallet?: { balance: number; locked: number } }
+  | { outcome: "review"; message: string; aiReason?: string | null; demo: boolean }
+  | { outcome: "rejected"; reason: string; resubmit: boolean; aiGenerated?: boolean; aiConfidence?: number | null; demo: boolean }
   | { outcome: "error"; message: string };
 
 const MAX_PHOTO_BYTES = 12 * 1024 * 1024;
@@ -113,7 +113,8 @@ export async function submitProofAction(form: FormData): Promise<ProofVerdict> {
   revalidatePath("/tasks");
   revalidatePath("/dashboard");
 
-  const r = data as { outcome: string; spark?: number; reason?: string; resubmit?: boolean };
+  const r = data as { outcome: string; spark?: number; reason?: string; resubmit?: boolean; ai_reason?: string; ai_generated?: boolean; ai_confidence?: number };
+
   if (r.outcome === "verified") {
     // Every fifth verification checks whether the pool can still carry the
     // next person, and tops it up if not. Best-effort: never blocks a payout.
@@ -126,12 +127,24 @@ export async function submitProofAction(form: FormData): Promise<ProofVerdict> {
         /* growth is opportunistic */
       }
     });
-    return { outcome: "verified", spark: Number(r.spark ?? 0), confidence: null, demo: false };
+    return { outcome: "verified", spark: Number(r.spark ?? 0), confidence: null, aiReason: r.ai_reason ?? null, demo: false };
   }
   if (r.outcome === "review") {
-    return { outcome: "review", message: "Submitted. A reviewer will check it — you're paid the moment it's approved, with no penalty for the wait.", demo: false };
+    return {
+      outcome: "review",
+      message: "Submitted. A reviewer will check it — you're paid the moment it's approved, with no penalty for the wait.",
+      aiReason: r.ai_reason ?? null,
+      demo: false,
+    };
   }
-  return { outcome: "rejected", reason: r.reason ?? "Not quite.", resubmit: Boolean(r.resubmit), demo: false };
+  return {
+    outcome: "rejected",
+    reason: r.reason ?? "Not quite.",
+    resubmit: Boolean(r.resubmit),
+    aiGenerated: Boolean(r.ai_generated),
+    aiConfidence: typeof r.ai_confidence === "number" ? r.ai_confidence : null,
+    demo: false,
+  };
 }
 
 /** Records the server's own start time for timer proofs; the client clock is never trusted. */

@@ -507,3 +507,309 @@ export async function updateGameAction(input: unknown): Promise<{ ok: true } | {
   revalidatePath("/admin");
   return { ok: true };
 }
+
+/* ── The roster ─────────────────────────────────────────────────────────── */
+
+export interface AdminUserFull {
+  id: string;
+  username: string;
+  displayName: string;
+  avatarUrl: string | null;
+  tier: number;
+  lifetimePoints: number;
+  streakCurrent: number;
+  streakBest: number;
+  balance: number;
+  locked: number;
+  verifiedTasks: number;
+  lastVerifiedAt: string | null;
+  bannedUntil: string | null;
+  banReason: string | null;
+  shadowBanned: boolean;
+  createdAt: string;
+}
+
+export interface RosterResult {
+  rows: AdminUserFull[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+const rosterSchema = z.object({
+  query: z.string().max(40).optional(),
+  sort: z.enum(["newest", "oldest", "balance", "lifetime", "streak", "banned"]).optional(),
+  limit: z.number().int().min(1).max(100).optional(),
+  offset: z.number().int().min(0).max(100000).optional(),
+});
+
+export async function listUsersAction(input: unknown): Promise<{ ok: true; data: RosterResult } | { ok: false; error: string }> {
+  const supabase = await getServerSupabase();
+  if (!supabase) return { ok: false, error: friendlyError("not_authenticated") };
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!hasRole(user, "support")) return { ok: false, error: friendlyError("not_authenticated") };
+
+  const parsed = rosterSchema.safeParse(input ?? {});
+  if (!parsed.success) return { ok: false, error: "That filter didn't parse." };
+  if (!rateLimit("admin-roster", 90, 60_000).ok) return { ok: false, error: friendlyError("rate_limited") };
+
+  const { data, error } = await supabase.rpc("admin_list_users", {
+    p_query: parsed.data.query ?? null,
+    p_sort: parsed.data.sort ?? "newest",
+    p_limit: parsed.data.limit ?? 25,
+    p_offset: parsed.data.offset ?? 0,
+  });
+  if (error) return { ok: false, error: error.message.includes("forbidden") ? "Your role can't read the roster." : "The roster didn't load." };
+  const r = (data ?? {}) as { rows?: Record<string, unknown>[]; total?: number; limit?: number; offset?: number };
+  return {
+    ok: true,
+    data: {
+      rows: (r.rows ?? []).map((u) => ({
+        id: String(u.id),
+        username: String(u.username),
+        displayName: String(u.display_name ?? u.username),
+        avatarUrl: (u.avatar_url as string | null) ?? null,
+        tier: Number(u.tier ?? 0),
+        lifetimePoints: Number(u.lifetime_points ?? 0),
+        streakCurrent: Number(u.streak_current ?? 0),
+        streakBest: Number(u.streak_best ?? 0),
+        balance: Number(u.balance ?? 0),
+        locked: Number(u.locked ?? 0),
+        verifiedTasks: Number(u.verified_tasks ?? 0),
+        lastVerifiedAt: (u.last_verified_at as string | null) ?? null,
+        bannedUntil: (u.banned_until as string | null) ?? null,
+        banReason: (u.ban_reason as string | null) ?? null,
+        shadowBanned: Boolean(u.shadow_banned),
+        createdAt: String(u.created_at ?? ""),
+      })),
+      total: Number(r.total ?? 0),
+      limit: Number(r.limit ?? 25),
+      offset: Number(r.offset ?? 0),
+    },
+  };
+}
+
+export interface UserOverview {
+  profile: {
+    id: string; username: string; displayName: string; bio: string | null; country: string | null; timezone: string | null;
+    tier: number; lifetimePoints: number; prestige: number; streakCurrent: number; streakBest: number; streakFreezes: number;
+    bannedUntil: string | null; banReason: string | null; shadowBanned: boolean; selfExcludedUntil: string | null;
+    onboardedAt: string | null; createdAt: string; lastActiveDate: string | null;
+  } | null;
+  wallet: { balance: number; locked: number; updatedAt: string | null } | null;
+  tasks: Record<string, number>;
+  arena24h: { stake: number; payout: number; bets: number } | null;
+  posts: number;
+  ledger: { id: string; amount: number; reason: string; refType: string | null; metadata: Record<string, unknown> | null; createdAt: string }[];
+  inventory: { id: string; quantity: number; acquiredVia: string; acquiredAt: string; slug: string; name: string; rarity: string }[];
+  viewerIsOwner: boolean;
+}
+
+export async function userOverviewAction(userId: string): Promise<{ ok: true; data: UserOverview } | { ok: false; error: string }> {
+  const supabase = await getServerSupabase();
+  if (!supabase) return { ok: false, error: friendlyError("not_authenticated") };
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!hasRole(user, "support") || !z.string().uuid().safeParse(userId).success) return { ok: false, error: friendlyError("not_authenticated") };
+  if (!rateLimit(`admin-overview:${userId}`, 60, 60_000).ok) return { ok: false, error: friendlyError("rate_limited") };
+
+  const { data, error } = await supabase.rpc("admin_user_overview", { p_user: userId });
+  if (error) return { ok: false, error: error.message.includes("forbidden") ? "Your role can't read this profile." : "The profile didn't load." };
+  const r = (data ?? {}) as Record<string, unknown>;
+  const prof = r.profile as Record<string, unknown> | null;
+  const wal = r.wallet as Record<string, unknown> | null;
+  const arena = r.arena24h as Record<string, unknown> | null;
+  return {
+    ok: true,
+    data: {
+      profile: prof
+        ? {
+            id: String(prof.id), username: String(prof.username), displayName: String(prof.display_name ?? prof.username),
+            bio: (prof.bio as string | null) ?? null, country: (prof.country as string | null) ?? null, timezone: (prof.timezone as string | null) ?? null,
+            tier: Number(prof.tier ?? 0), lifetimePoints: Number(prof.lifetime_points ?? 0), prestige: Number(prof.prestige ?? 0),
+            streakCurrent: Number(prof.streak_current ?? 0), streakBest: Number(prof.streak_best ?? 0), streakFreezes: Number(prof.streak_freezes ?? 0),
+            bannedUntil: (prof.banned_until as string | null) ?? null, banReason: (prof.ban_reason as string | null) ?? null,
+            shadowBanned: Boolean(prof.shadow_banned), selfExcludedUntil: (prof.self_excluded_until as string | null) ?? null,
+            onboardedAt: (prof.onboarded_at as string | null) ?? null, createdAt: String(prof.created_at ?? ""),
+            lastActiveDate: (prof.last_active_date as string | null) ?? null,
+          }
+        : null,
+      wallet: wal
+        ? { balance: Number(wal.balance ?? 0), locked: Number(wal.locked ?? 0), updatedAt: (wal.updated_at as string | null) ?? null }
+        : null,
+      tasks: (r.tasks ?? {}) as Record<string, number>,
+      arena24h: arena
+        ? { stake: Number(arena.stake ?? 0), payout: Number(arena.payout ?? 0), bets: Number(arena.bets ?? 0) }
+        : null,
+      posts: Number(r.posts ?? 0),
+      ledger: ((r.ledger ?? []) as Record<string, unknown>[]).map((l) => ({
+        id: String(l.id),
+        amount: Number(l.amount ?? 0),
+        reason: String(l.reason ?? ""),
+        refType: (l.ref_type as string | null) ?? null,
+        metadata: (l.metadata as Record<string, unknown> | null) ?? null,
+        createdAt: String(l.created_at ?? ""),
+      })),
+      inventory: ((r.inventory ?? []) as Record<string, unknown>[]).map((i) => ({
+        id: String(i.id),
+        quantity: Number(i.quantity ?? 1),
+        acquiredVia: String(i.acquired_via ?? "grant"),
+        acquiredAt: String(i.acquired_at ?? ""),
+        slug: String(i.slug ?? ""),
+        name: String(i.name ?? ""),
+        rarity: String(i.rarity ?? "common"),
+      })),
+      viewerIsOwner: Boolean(r.viewer_is_owner),
+    },
+  };
+}
+
+/* ── Broadcast ───────────────────────────────────────────────────────────── */
+
+const broadcastSchema = z.object({
+  title: z.string().min(3).max(120),
+  body: z.string().min(1).max(600),
+  kind: z.enum(["system", "event", "task", "social", "arena", "reward", "leaderboard"]).optional(),
+});
+
+export async function broadcastAction(input: unknown): Promise<{ ok: true; recipients: number } | { ok: false; error: string }> {
+  const parsed = broadcastSchema.safeParse(input);
+  if (!parsed.success) return { ok: false, error: "A title (3+) and a body are needed." };
+  const supabase = await getServerSupabase();
+  if (!supabase) return { ok: false, error: friendlyError("not_authenticated") };
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!hasRole(user, "owner")) return { ok: false, error: "Only the owner role can broadcast." };
+  if (!rateLimit("admin-broadcast", 5, 60_000).ok) return { ok: false, error: "That's a lot of broadcasting — give it a minute." };
+
+  const { data, error } = await supabase.rpc("admin_broadcast", {
+    p_title: parsed.data.title,
+    p_body: parsed.data.body,
+    p_kind: parsed.data.kind ?? "system",
+  });
+  if (error) return { ok: false, error: error.message.includes("forbidden") ? "Only the owner role can broadcast." : "The broadcast didn't send." };
+  revalidatePath("/admin");
+  return { ok: true, recipients: Number(data ?? 0) };
+}
+
+/* ── Rewards: item patches and case odds ───────────────────────────────── */
+
+const itemPatchSchema = z.object({
+  itemId: z.string().uuid(),
+  price: z.number().int().min(0).max(10_000_000).optional(),
+  purchasable: z.boolean().optional(),
+  requiresTier: z.number().int().min(0).max(5).optional(),
+  supply: z.number().int().min(0).max(1_000_000).optional(),
+  name: z.string().min(2).max(80).optional(),
+  description: z.string().max(300).optional(),
+});
+
+export async function updateRewardItemAction(input: unknown): Promise<{ ok: true; item: Record<string, unknown> } | { ok: false; error: string }> {
+  const parsed = itemPatchSchema.safeParse(input);
+  if (!parsed.success) return { ok: false, error: "Check the values — price, tier gate and supply must be sane." };
+  const supabase = await getServerSupabase();
+  if (!supabase) return { ok: false, error: friendlyError("not_authenticated") };
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!hasRole(user, "owner")) return { ok: false, error: "Only the owner role can edit the catalog." };
+  if (!rateLimit("admin-item", 40, 60_000).ok) return { ok: false, error: friendlyError("rate_limited") };
+
+  const patch: Record<string, unknown> = {};
+  const f = parsed.data;
+  if (f.price !== undefined) patch.price = f.price;
+  if (f.purchasable !== undefined) patch.purchasable = f.purchasable;
+  if (f.requiresTier !== undefined) patch.requires_tier = String(f.requiresTier);
+  if (f.supply !== undefined) patch.supply = String(f.supply);
+  if (f.name !== undefined) patch.name = f.name;
+  if (f.description !== undefined) patch.description = f.description;
+  const { data, error } = await supabase.rpc("admin_update_reward_item", { p_item: f.itemId, p_patch: patch });
+  if (error) return { ok: false, error: error.message.includes("forbidden") ? "Only the owner role can edit the catalog." : "The item didn't save." };
+  revalidatePath("/admin");
+  revalidatePath("/rewards");
+  return { ok: true, item: (data ?? {}) as Record<string, unknown> };
+}
+
+const lootTableSchema = z.object({
+  boxId: z.string().uuid(),
+  entries: z
+    .array(z.object({ item_id: z.string().uuid(), weight: z.number().int().min(1).max(100000), rarity: z.string().min(2).max(20) }))
+    .min(1)
+    .max(30),
+});
+
+export async function updateLootTableAction(input: unknown): Promise<{ ok: true; entries: number } | { ok: false; error: string }> {
+  const parsed = lootTableSchema.safeParse(input);
+  if (!parsed.success) return { ok: false, error: "1–30 entries, each with a weight of 1+." };
+  const supabase = await getServerSupabase();
+  if (!supabase) return { ok: false, error: friendlyError("not_authenticated") };
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!hasRole(user, "owner")) return { ok: false, error: "Only the owner role can edit case odds." };
+  if (!rateLimit("admin-loot", 20, 60_000).ok) return { ok: false, error: friendlyError("rate_limited") };
+
+  const { data, error } = await supabase.rpc("admin_update_loot_table", { p_box: parsed.data.boxId, p_entries: parsed.data.entries });
+  if (error) return { ok: false, error: error.message.includes("forbidden") ? "Only the owner role can edit case odds." : error.message };
+  revalidatePath("/admin");
+  revalidatePath("/rewards");
+  return { ok: true, entries: Number((data as { entries?: number } | null)?.entries ?? 0) };
+}
+
+/* ── Catalog reads for the consoles' pickers ───────────────────────────── */
+
+export interface AdminItemRow {
+  id: string;
+  slug: string;
+  name: string;
+  type: string;
+  rarity: string;
+  price: number | null;
+  purchasable: boolean;
+  requiresTier: number;
+  supply: number | null;
+  sold: number;
+}
+
+export async function listCatalogAction(): Promise<
+  { ok: true; items: AdminItemRow[]; boxes: (AdminItemRow & { entries: { item_id: string; weight: number; rarity: string }[] })[] } | { ok: false; error: string }
+> {
+  const supabase = await getServerSupabase();
+  if (!supabase) return { ok: false, error: friendlyError("not_authenticated") };
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!hasRole(user, "support")) return { ok: false, error: friendlyError("not_authenticated") };
+
+  const [{ data: items }, { data: tables }] = await Promise.all([
+    supabase.from("reward_items").select("id, slug, name, type, rarity, price, purchasable, requires_tier, supply, sold").order("type").order("rarity"),
+    supabase.from("loot_box_tables").select("box_item_id, entries"),
+  ]);
+  if (items === null) return { ok: false, error: "The catalog didn't load." };
+  const entryByBox = new Map(
+    ((tables ?? []) as { box_item_id: string; entries: { item_id: string; weight: number; rarity: string }[] }[]).map((t) => [t.box_item_id, t.entries]),
+  );
+  const all = (items as Record<string, unknown>[]).map((i) => ({
+    id: String(i.id),
+    slug: String(i.slug),
+    name: String(i.name),
+    type: String(i.type),
+    rarity: String(i.rarity),
+    price: i.price === null ? null : Number(i.price),
+    purchasable: Boolean(i.purchasable),
+    requiresTier: Number(i.requires_tier ?? 0),
+    supply: i.supply === null ? null : Number(i.supply),
+    sold: Number(i.sold ?? 0),
+  }));
+  return {
+    ok: true,
+    items: all.filter((i) => i.type !== "loot_box"),
+    boxes: all
+      .filter((i) => i.type === "loot_box")
+      .map((b) => ({ ...b, entries: entryByBox.get(b.id) ?? [] })),
+  };
+}

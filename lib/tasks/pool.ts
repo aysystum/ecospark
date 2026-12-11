@@ -65,7 +65,7 @@ export interface GenerateResult {
 /* ── Reads ────────────────────────────────────────────────────────────── */
 
 const TEMPLATE_COLUMNS =
-  "id, slug, title, description, category, difficulty, base_points, co2_grams, proof_type, proof_hint, origin, status, pool_seq, times_assigned, times_completed, created_at, duplicate_of";
+  "id, slug, title, description, category, difficulty, base_points, co2_grams, proof_type, proof_hint, proof_config, cooldown_hours, origin, status, pool_seq, times_assigned, times_completed, created_at, duplicate_of";
 
 /** Reads run over the direct connection: the pool is server-only state. */
 export async function listPoolTemplates(limit = 400): Promise<PoolTemplateRow[]> {

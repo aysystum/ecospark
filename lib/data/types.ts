@@ -46,6 +46,8 @@ export interface TodayTask {
   isDailyBonus: boolean;
   state: TaskState;
   expiresAt: string;
+  /** Why the last proof was bounced — the reviewer's or the model's reason. */
+  reviewNote?: string | null;
   /** Quiz questions for quiz proofs (answers stay server-side). */
   quiz?: { q: string; options: string[] }[];
 }

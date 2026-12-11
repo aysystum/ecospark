@@ -3,8 +3,8 @@
 import { usePathname, useSearchParams } from "next/navigation";
 import { AnimatePresence, LayoutGroup, motion, useReducedMotion } from "motion/react";
 import { useMemo, useState } from "react";
-import { BookOpen, Camera, Check, Clock, Globe, Hand, Leaf, Receipt, ScanLine, Sparkles, Timer } from "lucide-react";
-import { selfAssignAction, type ProofVerdict } from "@/app/(app)/tasks/actions";
+import { BookOpen, Camera, Check, Clock, Globe, Hand, Leaf, Receipt, ScanLine, Sparkles, Timer, X } from "lucide-react";
+import { type ProofVerdict } from "@/app/(app)/tasks/actions";
 import { formatCountdown, useMidnightCountdown } from "@/components/shell/StreakFlame";
 import { useViewerStore } from "@/components/shell/viewerStore";
 import { Chip } from "@/components/ui/Badge";
@@ -12,12 +12,12 @@ import { Button } from "@/components/ui/Button";
 import { SparkIcon } from "@/components/ui/SparkIcon";
 import type { TasksPageData } from "@/lib/data/tasks";
 import type { ProofType, TaskCategory, TodayTask } from "@/lib/data/types";
-import type { CompletedTask, PoolTemplate } from "@/lib/demo/tasks";
+import type { CompletedTask } from "@/lib/demo/tasks";
 import { formatCo2, formatSpark } from "@/lib/economy/format";
 import { cn } from "@/lib/cn";
 import { ProofSheet } from "./ProofSheet";
 
-type Tab = "active" | "completed" | "pool";
+type Tab = "active" | "completed";
 
 const PROOF_ICON: Record<ProofType, typeof Camera> = { photo: Camera, receipt: Receipt, checkbox: Hand, timer: Timer, quiz: BookOpen, geo: Globe, none: Sparkles };
 const PROOF_LABEL: Record<ProofType, string> = { photo: "Photo", receipt: "Receipt", checkbox: "Self-declared", timer: "Timer", quiz: "Quiz", geo: "Check-in", none: "Instant" };
@@ -26,10 +26,11 @@ const CATEGORIES: TaskCategory[] = ["energy", "water", "waste", "transport", "fo
 export function TasksView({ data }: { data: TasksPageData }) {
   const params = useSearchParams();
   const pathname = usePathname();
-  const initialTab = (["active", "completed", "pool"].includes(params.get("tab") ?? "") ? params.get("tab") : "active") as Tab;
+  // The pool is staff-only now; a stale ?tab=pool link falls back to Active.
+  const requestedTab = (["active", "completed"].includes(params.get("tab") ?? "") ? params.get("tab") : "active") as Tab;
   // Local state so switching is instant; the URL is kept in sync for sharing
   // and back/forward via the native History API (no server round-trip).
-  const [tab, setTabState] = useState<Tab>(initialTab);
+  const [tab, setTabState] = useState<Tab>(requestedTab);
 
   const [active, setActive] = useState<TodayTask[]>(data.active);
   const [completed, setCompleted] = useState<CompletedTask[]>(data.completed);
@@ -68,7 +69,6 @@ export function TasksView({ data }: { data: TasksPageData }) {
   const tabs: { id: Tab; label: string; count?: number }[] = [
     { id: "active", label: "Active", count: open.filter((t) => t.state !== "submitted").length },
     { id: "completed", label: "Completed" },
-    { id: "pool", label: "Pool" },
   ];
 
   return (
@@ -104,7 +104,6 @@ export function TasksView({ data }: { data: TasksPageData }) {
       <div className="mt-6">
         {tab === "active" && <ActiveList tasks={open} timezone={data.viewer.timezone} onComplete={setProofFor} />}
         {tab === "completed" && <CompletedList items={completed} />}
-        {tab === "pool" && <PoolBrowser pool={data.pool} demo={data.viewer.mode === "demo"} />}
       </div>
 
       <AnimatePresence>
@@ -178,6 +177,13 @@ function TaskCard({ task, left, onComplete }: { task: TodayTask; left: number | 
       </div>
       <h3 className="relative mt-2 text-lg font-semibold leading-snug">{task.title}</h3>
       <p className="relative mt-1.5 text-sm leading-relaxed text-text-2">{task.description}</p>
+
+      {task.state === "rejected" && task.reviewNote && (
+        <p className="relative mt-3 rounded-xl border border-danger/25 bg-danger/[0.07] px-3 py-2 text-xs leading-relaxed text-danger">
+          <X className="mr-1.5 inline size-3.5" aria-hidden />
+          <span className="font-semibold">Not accepted:</span> {task.reviewNote}
+        </p>
+      )}
 
       <dl className="relative mt-4 grid grid-cols-2 gap-x-4 gap-y-2 text-xs text-text-3">
         <div className="flex items-center gap-1.5">
@@ -285,105 +291,7 @@ function CompletedList({ items }: { items: CompletedTask[] }) {
   );
 }
 
-/* ── Pool ──────────────────────────────────────────────────────────────── */
-
-function PoolBrowser({ pool, demo }: { pool: PoolTemplate[]; demo: boolean }) {
-  const [cats, setCats] = useState<TaskCategory[]>([]);
-  const [added, setAdded] = useState<Record<string, string>>({});
-  async function add(id: string) {
-    setAdded((a) => ({ ...a, [id]: "…" }));
-    const r = await selfAssignAction(id);
-    setAdded((a) => ({ ...a, [id]: r.ok ? "Added ✓" : (r.message ?? "Couldn't add") }));
-  }
-  const [maxDiff, setMaxDiff] = useState(5);
-  const [proof, setProof] = useState<ProofType | "all">("all");
-  const filtered = pool.filter((p) => (cats.length === 0 || cats.includes(p.category)) && p.difficulty <= maxDiff && (proof === "all" || p.proof === proof));
-
-  return (
-    <div>
-      <div className="glass flex flex-col gap-4 rounded-[var(--radius-lg)] p-4 lg:flex-row lg:items-center">
-        <div className="flex flex-wrap gap-1.5" role="group" aria-label="Filter by category">
-          {CATEGORIES.map((c) => {
-            const on = cats.includes(c);
-            return (
-              <button
-                key={c}
-                aria-pressed={on}
-                onClick={() => setCats((xs) => (on ? xs.filter((x) => x !== c) : [...xs, c]))}
-                className={cn("rounded-full border px-3 py-1 text-xs font-medium capitalize transition-colors", on ? "border-transparent text-text-1" : "border-line text-text-3 hover:text-text-1")}
-                style={on ? { background: `color-mix(in oklab, var(--cat-${c}) 18%, transparent)`, boxShadow: `inset 0 0 0 1px var(--cat-${c})` } : undefined}
-              >
-                {c}
-              </button>
-            );
-          })}
-        </div>
-        <div className="flex flex-wrap items-center gap-4 lg:ml-auto">
-          <label className="flex items-center gap-2 text-xs text-text-3">
-            Max difficulty
-            <input type="range" min={1} max={5} value={maxDiff} onChange={(e) => setMaxDiff(Number(e.target.value))} className="w-24 accent-[var(--accent)]" />
-            <span className="w-3 tabular text-text-1">{maxDiff}</span>
-          </label>
-          <select value={proof} onChange={(e) => setProof(e.target.value as ProofType | "all")} aria-label="Filter by proof type" className="h-8 rounded-lg border border-line bg-ink-1 px-2 text-xs text-text-2">
-            <option value="all">Any proof</option>
-            {(Object.keys(PROOF_LABEL) as ProofType[]).map((p) => (
-              <option key={p} value={p}>
-                {PROOF_LABEL[p]}
-              </option>
-            ))}
-          </select>
-        </div>
-      </div>
-
-      <p className="mt-4 text-xs text-text-3" aria-live="polite">
-        {filtered.length} task{filtered.length === 1 ? "" : "s"} · self-assigned tasks count toward the daily taper
-      </p>
-      <ul className="mt-3 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-        {filtered.map((p) => {
-          const Icon = PROOF_ICON[p.proof];
-          const color = `var(--cat-${p.category})`;
-          return (
-            <li key={p.id} className="panel flex flex-col rounded-[var(--radius-lg)] p-4">
-              <div className="flex items-center justify-between">
-                <span className="text-[0.6875rem] font-semibold uppercase tracking-[0.14em]" style={{ color }}>
-                  {p.category}
-                </span>
-                {p.origin !== "curated" && <span className="text-[0.625rem] uppercase tracking-wider text-text-3">{p.origin === "ai" ? "Agent-written" : "Community"}</span>}
-              </div>
-              <p className="mt-1.5 font-medium leading-snug">{p.title}</p>
-              <p className="mt-1 line-clamp-2 text-xs text-text-3">{p.description}</p>
-              <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-text-3">
-                <span className="flex gap-0.5" aria-label={`Difficulty ${p.difficulty} of 5`}>
-                  {[1, 2, 3, 4, 5].map((d) => (
-                    <span key={d} className="h-1.5 w-2.5 rounded-full" style={{ background: d <= p.difficulty ? color : "var(--line-strong)" }} />
-                  ))}
-                </span>
-                <span className="flex items-center gap-1">
-                  <Icon className="size-3" aria-hidden />
-                  {PROOF_LABEL[p.proof]}
-                </span>
-                {p.co2Grams > 0 && <span>{formatCo2(p.co2Grams)}</span>}
-                <span>{formatSpark(p.timesCompleted)} done</span>
-              </div>
-              <div className="mt-auto flex items-center justify-between pt-4">
-                <span className="flex items-center gap-1 font-semibold text-spark tabular">
-                  +{p.spark}
-                  <SparkIcon className="size-3.5" />
-                </span>
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  disabled={demo || !!added[p.id]}
-                  title={demo ? "Self-assignment needs the live backend" : undefined}
-                  onClick={() => add(p.id)}
-                >
-                  {added[p.id] ?? "Add to today"}
-                </Button>
-              </div>
-            </li>
-          );
-        })}
-      </ul>
-    </div>
-  );
-}
+/* ── Pool (staff-only) ─────────────────────────────────────────────────── */
+/* The shared task line is managed from the staff console now. Members reach
+ * it through their daily assignment and the self-refill, not a browser tab,
+ * so the client never sees which tasks exist beyond what they were dealt. */

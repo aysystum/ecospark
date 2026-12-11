@@ -113,6 +113,7 @@ export function mapTask(t: {
   is_daily_bonus: boolean;
   multiplier: number | string | null;
   expires_at: string;
+  review_note?: string | null;
   task_templates: TemplateRow | TemplateRow[] | null;
 }): TodayTask {
   const tpl = (Array.isArray(t.task_templates) ? t.task_templates[0] : t.task_templates) as TemplateRow;
@@ -129,12 +130,13 @@ export function mapTask(t: {
     isDailyBonus: t.is_daily_bonus,
     state: t.state,
     expiresAt: t.expires_at,
+    reviewNote: t.review_note ?? null,
     quiz: tpl.proof_config?.questions,
   };
 }
 
 export const TASK_SELECT =
-  "id, state, is_daily_bonus, multiplier, expires_at, task_templates(title, description, category, difficulty, base_points, co2_grams, proof_type, proof_config)";
+  "id, state, is_daily_bonus, multiplier, expires_at, review_note, task_templates(title, description, category, difficulty, base_points, co2_grams, proof_type, proof_config)";
 
 export async function getDashboard(): Promise<DashboardData> {
   if (isDemoMode) {

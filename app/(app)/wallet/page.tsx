@@ -55,7 +55,11 @@ async function loadLiveWallet() {
   const entries: WalletEntry[] = (ledger ?? []).map((row) => {
     const e = row as { id: number; amount: number; locked_delta: number; balance_after: number; locked_after: number; reason: string; ref_type: string | null; metadata: Record<string, unknown>; created_at: string };
     const meta = e.metadata ?? {};
-    const memo = typeof meta.memo === "string" ? meta.memo : typeof meta.note === "string" ? meta.note : typeof meta.game === "string" ? String(meta.game) : "";
+    // Staff adjustments read as a person, not a machine: "by <admin>: <reason>".
+    const base =
+      typeof meta.memo === "string" ? meta.memo : typeof meta.note === "string" ? meta.note : typeof meta.game === "string" ? String(meta.game) : "";
+    const admin = typeof meta.admin_username === "string" ? meta.admin_username : "";
+    const memo = admin ? (base ? `by ${admin}: ${base}` : `by ${admin}`) : base;
     return {
       id: String(e.id),
       amount: Number(e.amount),
