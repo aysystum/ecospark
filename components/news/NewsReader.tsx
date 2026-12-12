@@ -3,12 +3,12 @@
 import { useEffect, useRef, useState } from "react";
 import { ExternalLink, Newspaper, X } from "lucide-react";
 import { Button } from "@/components/ui/Button";
-import { timeAgo, topicLabel } from "@/components/news/NewsCard";
+import { proxiedImage, timeAgo, topicLabel } from "@/components/news/NewsCard";
 import type { NewsArticle } from "@/app/api/news/route";
 
 /**
  * The in-app reader (V1's NewsModal, without the scraping): the wire preview —
- * photo, headline, GNews description — plus a clear hand-off to the
+ * photo, headline, the wire's standfirst — plus a clear hand-off to the
  * publisher. Full text belongs to them; we never pretend otherwise.
  */
 
@@ -29,7 +29,8 @@ export function NewsReader({ article, onClose }: { article: NewsArticle; onClose
     ref.current?.showModal();
   }, []);
 
-  const showImage = Boolean(article.image) && !imageFailed;
+  const thumb = proxiedImage(article.image);
+  const showImage = Boolean(thumb) && !imageFailed;
   const date = wireDate(article.publishedAt);
 
   return (
@@ -57,14 +58,14 @@ export function NewsReader({ article, onClose }: { article: NewsArticle; onClose
           <div className="relative aspect-video overflow-hidden">
             {showImage ? (
               // eslint-disable-next-line @next/next/no-img-element
-              <img src={article.image ?? ""} alt="" onError={() => setImageFailed(true)} className="size-full object-cover" />
+              <img src={thumb ?? ""} alt="" referrerPolicy="no-referrer" onError={() => setImageFailed(true)} className="size-full object-cover" />
             ) : (
               <div aria-hidden className="grain grid size-full place-items-center bg-[linear-gradient(135deg,var(--ink-3),var(--ink-1)_55%,color-mix(in_oklab,var(--accent)_18%,var(--ink-1)))]">
                 <Newspaper className="size-12 text-text-3/70" />
               </div>
             )}
             <div aria-hidden className="absolute inset-0 bg-[linear-gradient(180deg,transparent_55%,var(--ink-2))]" />
-antee            <span className="absolute left-5 top-5 z-[2] rounded-full border border-line-strong bg-ink-0/70 px-2.5 py-1 text-[0.5625rem] font-bold uppercase tracking-[0.14em] text-accent backdrop-blur-sm">
+            <span className="absolute left-5 top-5 z-[2] rounded-full border border-line-strong bg-ink-0/70 px-2.5 py-1 text-[0.5625rem] font-bold uppercase tracking-[0.14em] text-accent backdrop-blur-sm">
               {topicLabel(article.topic)}
             </span>
           </div>
@@ -98,7 +99,7 @@ antee            <span className="absolute left-5 top-5 z-[2] rounded-full borde
             )}
 
             <p className="mt-4 rounded-2xl border border-dashed border-line px-4 py-3 text-xs leading-relaxed text-text-3">
-              Story preview via GNews. The full article belongs to {article.sourceName} — we link out rather than scrape.
+              Story preview via the wire. The full article belongs to {article.sourceName} — we link out rather than scrape.
             </p>
 
             <Button asChild className="mt-5 w-full py-3 font-semibold sm:w-auto">

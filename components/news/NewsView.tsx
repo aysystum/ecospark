@@ -140,7 +140,14 @@ export function NewsView() {
           <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
             <AnimatePresence initial={false}>
               {rest.map((a, i) => (
-                <motion.div key={a.url} layout initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.3, delay: Math.min(i * 0.03, 0.24) }}>
+                <motion.div
+                  key={a.url}
+                  layout
+                  className="h-full"
+                  initial={{ opacity: 0, y: 12 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ duration: 0.3, delay: Math.min(i * 0.03, 0.24) }}
+                >
                   <NewsCard article={a} onOpen={setReading} />
                 </motion.div>
               ))}
