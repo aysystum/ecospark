@@ -17,6 +17,7 @@ import {
 import type { CompanionChoice, SettingsPatch, UserSettings } from "@/lib/settings/schema";
 import { pickTier, probeCapabilities, QUALITY_PROFILES, QUALITY_TIERS, readQualityOverride, writeQualityOverride, type QualityTier } from "@/lib/three/quality";
 import { Card, ChoiceCards, Note, SectionHeader, SettingRow, Switch } from "./controls";
+import { ThemePicker } from "./ThemePicker";
 import { useToast } from "./Toaster";
 
 type QualityChoice = QualityTier | "auto";
@@ -99,6 +100,8 @@ export function GraphicsSection({
         title="Graphics and motion"
         description="Balance looks against smoothness and battery. Quality is saved on this device; motion and 3D follow your account."
       />
+
+      <ThemePicker />
 
       <Card
         title="Rendering quality"

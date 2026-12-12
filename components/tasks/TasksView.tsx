@@ -319,8 +319,13 @@ function TaskCard({ task, onComplete }: { task: TodayTask; onComplete: () => voi
           <dd>
             {task.state === "verified" ? (
               <span className="text-success">Verified</span>
-            ) : (
+            ) : task.isDailyBonus && task.expiresAt ? (
+              // Only the daily bonus races the clock. The ordinary line has no
+              // deadline — it refills as it is worked — so a countdown there
+              // would be inventing pressure the rules don't apply.
               <TaskCountdown expiresAt={task.expiresAt} />
+            ) : (
+              <span className="text-text-3">Any time today</span>
             )}
           </dd>
         </div>

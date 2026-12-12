@@ -6,9 +6,10 @@ import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from "react";
 import {
   ArrowUpLeftSquare, ChevronLeft, ChevronRight, Film, Heart, ImagePlus, Loader2, Lock, MessageCircle,
-  Pin, Repeat2, Search, Send, ShieldCheck, Sparkles, Users, X, Zap,
+  Eye, Pin, Rocket, Search, Send, ShieldCheck, Sparkles, Users, X, Zap,
 } from "lucide-react";
-import { addCommentAction, createPostAction, listCommentsAction, reportPostAction, toggleLikeAction } from "@/app/(app)/community/actions";
+import { addCommentAction, boostPostAction, createPostAction, listCommentsAction, recordPostViewAction, reportPostAction, toggleLikeAction } from "@/app/(app)/community/actions";
+import { BOOST_TIERS } from "@/lib/community/boosts";
 import { uploadImageAction } from "@/app/(app)/tasks/actions";
 import { Avatar } from "@/components/ui/Avatar";
 import { Button } from "@/components/ui/Button";
@@ -396,8 +397,21 @@ function PostCard({ post, onOpenLightbox }: { post: FeedPost; onOpenLightbox: (i
   const [open, setOpen] = useState(false);
   const [commentDraft, setCommentDraft] = useState("");
   const [reporting, setReporting] = useState(false);
-  const [reposted, setReposted] = useState(false);
+  const [boostOpen, setBoostOpen] = useState(false);
+  const [viewCount, setViewCount] = useState(post.viewCount);
+  const [boostCount, setBoostCount] = useState(post.boostCount);
+  const [boostedUntil, setBoostedUntil] = useState(post.boostedUntil);
+  const [boostBusy, setBoostBusy] = useState<number | null>(null);
   const [, start] = useTransition();
+
+  // Count one view per member per post. The server de-dupes, so a refresh or a
+  // remount cannot inflate it; the local counter only moves when it did.
+  useEffect(() => {
+    if (!open) return;
+    void recordPostViewAction(post.id).then((r) => {
+      if (r.ok) setViewCount((n) => n + 1);
+    });
+  }, [open, post.id]);
 
   const images = post.media.filter((m) => m.type === "image" && m.url) as MediaItem[];
   const proof = post.media.find((m) => m.type === "task_proof" || (m.title && !m.url));
@@ -434,7 +448,9 @@ function PostCard({ post, onOpenLightbox }: { post: FeedPost; onOpenLightbox: (i
     start(async () => {
       const r = await addCommentAction({ postId: post.id, body });
       if (!r.ok) return;
-      setComments((cs) => [...(cs ?? []), { id: `c-${Date.now()}`, username: "you", displayName: "You", body, createdAt: new Date().toISOString() }]);
+      // The action returns the stored row with its author, so the bubble shows
+      // the member's own name, handle and photo from the first paint.
+      setComments((cs) => [...(cs ?? []), r.comment]);
     });
   };
 
@@ -506,16 +522,57 @@ function PostCard({ post, onOpenLightbox }: { post: FeedPost; onOpenLightbox: (i
         </button>
         <button
           type="button"
-          onClick={() => setReposted((v) => !v)}
-          aria-pressed={reposted}
-          className={cn("inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors", reposted ? "border-accent/40 bg-accent/10 text-accent" : "border-line bg-ink-2/60 text-text-3 hover:text-text-2")}
+          onClick={() => setBoostOpen((v) => !v)}
+          aria-expanded={boostOpen}
+          aria-label={boostedUntil ? "Boost this post again" : "Boost this post"}
+          className={cn(
+            "inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors",
+            boostedUntil ? "border-[var(--spark)]/40 bg-[var(--spark)]/10 text-[var(--spark)]" : "border-line bg-ink-2/60 text-text-3 hover:text-text-2",
+          )}
         >
-          <Repeat2 className="size-3.5" aria-hidden /> {reposted ? "Boosted" : "Boost"}
+          <Rocket className="size-3.5" aria-hidden /> {boostCount > 0 ? boostCount : "Boost"}
         </button>
-        <Pin className="ml-auto size-3.5 text-text-3/40" aria-hidden />
+        <span className="ml-auto inline-flex items-center gap-1 text-[0.6875rem] tabular text-text-3" title="People who have opened this post">
+          <Eye className="size-3.5" aria-hidden /> {viewCount.toLocaleString()}
+        </span>
       </footer>
 
       <AnimatePresence>
+        {boostOpen && (
+          <motion.div initial={{ height: 0, opacity: 0 }} animate={{ height: "auto", opacity: 1 }} exit={{ height: 0, opacity: 0 }} className="overflow-hidden">
+            <div className="mt-3 rounded-xl border border-[var(--spark)]/25 bg-[var(--spark)]/[0.05] p-3">
+              <p className="text-xs font-semibold text-text-1">Lift this post in the feed</p>
+              <p className="mt-0.5 text-[0.6875rem] leading-relaxed text-text-3">
+                You pay from your own Spark; the author receives nothing. A boosted post sits higher for everyone while it runs.
+                {boostedUntil && <span className="ml-1 text-[var(--spark)]">Already live until {new Date(boostedUntil).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric" })}.</span>}
+              </p>
+              <div className="mt-2.5 flex flex-wrap gap-1.5">
+                {BOOST_TIERS.map((t) => (
+                  <button
+                    key={t.hours}
+                    type="button"
+                    disabled={boostBusy !== null}
+                    onClick={() => {
+                      setBoostBusy(t.hours);
+                      start(async () => {
+                        const r = await boostPostAction({ postId: post.id, hours: t.hours });
+                        setBoostBusy(null);
+                        if (!r.ok) { setBoostOpen(false); return; }
+                        setBoostCount(r.boostCount);
+                        setBoostedUntil(r.boostedUntil);
+                        setBoostOpen(false);
+                      });
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--spark)]/30 bg-ink-1 px-2.5 py-1.5 text-[0.6875rem] font-semibold text-text-2 transition-colors hover:border-[var(--spark)]/60 hover:text-text-1 disabled:opacity-50"
+                  >
+                    {boostBusy === t.hours ? <Loader2 className="size-3 animate-spin" aria-hidden /> : <Zap className="size-3 text-[var(--spark)]" aria-hidden />}
+                    {t.label} · {formatSpark(t.spark)}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </motion.div>
+        )}
         {reporting && (
           <motion.div initial={{ height: 0, opacity: 0 }} animate={{ height: "auto", opacity: 1 }} exit={{ height: 0, opacity: 0 }} className="overflow-hidden">
             <div className="mt-3 flex flex-wrap items-center gap-2 rounded-xl border border-danger/25 bg-danger/[0.06] p-3">
@@ -546,7 +603,8 @@ function PostCard({ post, onOpenLightbox }: { post: FeedPost; onOpenLightbox: (i
                     <Avatar username={c.username} displayName={c.displayName} avatarUrl={c.avatarUrl ?? null} size="xs" />
                     <div className="min-w-0">
                       <p className="text-xs font-semibold text-text-2">
-                        {c.displayName} <span className="font-normal text-text-3">· {timeShort(c.createdAt)}</span>
+                        <Link href={`/u/${c.username}`} className="hover:underline">{c.displayName}</Link>{" "}
+                        <span className="font-normal text-text-3">@{c.username} · {timeShort(c.createdAt)}</span>
                       </p>
                       <p className="mt-0.5 text-sm text-text-1">{c.body}</p>
                     </div>

@@ -169,7 +169,10 @@ export function MessagesView({ initial }: { initial: MessagesData }) {
   );
 
   return (
-    <div className="mx-auto grid h-[calc(100dvh-16rem)] min-h-[480px] w-full max-w-[1280px] gap-4 md:h-[calc(100dvh-10rem)] md:grid-cols-[320px_minmax(0,1fr)]">
+    /* The rest of the app lays out at 1480px; messages was pinned to 1280 and
+       read as a narrow column on a wide screen. Same ceiling now, a slightly
+       slimmer rail, and the thread takes everything that is left. */
+    <div className="mx-auto grid h-[calc(100dvh-14rem)] min-h-[520px] w-full max-w-[1480px] gap-4 md:h-[calc(100dvh-9rem)] md:grid-cols-[minmax(260px,300px)_minmax(0,1fr)] 2xl:grid-cols-[320px_minmax(0,1fr)]">
       <div className={cn("h-full min-h-0 md:flex", activeId ? "hidden" : "flex")}>
         <ConversationRail
           conversations={conversations}

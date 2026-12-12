@@ -32,6 +32,12 @@ export interface Viewer {
   onboarded: boolean;
   referralCode: string;
   location: { lat: number; lon: number } | null;
+  /**
+   * The equipped avatar frame's palette, resolved server-side. Every avatar in
+   * the app paints this ring, so an equipped frame is visible on the top bar,
+   * the feed and the boards — not only on the owner's profile page.
+   */
+  frame?: { colors: string[]; style?: string; rarity?: string; name?: string } | null;
 }
 
 export interface TodayTask {
@@ -45,7 +51,11 @@ export interface TodayTask {
   proof: ProofType;
   isDailyBonus: boolean;
   state: TaskState;
-  expiresAt: string;
+  /**
+   * ISO deadline for the daily bonus. `null` on an ordinary task, which has no
+   * deadline — it stays open until the day rolls over and the line refills.
+   */
+  expiresAt: string | null;
   /** Why the last proof was bounced — the reviewer's or the model's reason. */
   reviewNote?: string | null;
   /** Why an approval passed, when staff attached one (§1.2). */

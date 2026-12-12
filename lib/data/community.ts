@@ -27,6 +27,12 @@ export interface FeedPost {
   commentCount: number;
   viewerLiked: boolean;
   createdAt: string;
+  /** How many distinct members have opened this post. */
+  viewCount: number;
+  /** How many paid boosts it has ever received. */
+  boostCount: number;
+  /** When the current boost window ends, ISO, or null when unboosted. */
+  boostedUntil: string | null;
 }
 
 export interface CommunityData {
@@ -51,7 +57,8 @@ export async function getCommunityData(): Promise<CommunityData> {
   const [postsRes, followsRes, mineRes, tasksRes] = await Promise.all([
     supabase
       .from("posts")
-      .select("id, author_id, body, media, kind, like_count, comment_count, created_at, profiles:author_id(username, display_name, avatar_url, tier), post_likes(user_id)")
+      .select("id, author_id, body, media, kind, like_count, comment_count, view_count, boost_count, boosted_until, created_at, profiles:author_id(username, display_name, avatar_url, tier), post_likes(user_id)")
+      .order("boosted_until", { ascending: false, nullsFirst: false })
       .order("created_at", { ascending: false })
       .limit(30),
     supabase.from("follows").select("following_id, profiles:following_id(username)").eq("follower_id", auth.user.id),
@@ -81,6 +88,9 @@ export async function getCommunityData(): Promise<CommunityData> {
       media: (r.media ?? []) as FeedPost["media"],
       likeCount: Number(r.like_count ?? 0),
       commentCount: Number(r.comment_count ?? 0),
+      viewCount: Number(r.view_count ?? 0),
+      boostCount: Number(r.boost_count ?? 0),
+      boostedUntil: (r.boosted_until as string | null) ?? null,
       viewerLiked: likes.some((l) => l.user_id === auth.user!.id),
       createdAt: String(r.created_at),
     };
@@ -137,6 +147,9 @@ function demoCommunity(): CommunityData {
       kind: media ? "task_proof" : "update",
       media: media ?? [],
       likeCount: likes,
+      viewCount: likes * 11 + 37,
+      boostCount: 0,
+      boostedUntil: null,
       commentCount: comments,
       viewerLiked: i === 1,
       createdAt: new Date(now - hours * 3_600_000).toISOString(),

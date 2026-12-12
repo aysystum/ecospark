@@ -7,23 +7,31 @@
 export interface EcoTopic {
   /** Stable id used in URLs (?topic=) and as the article's `topic` field. */
   id: string;
-  /** The literal query sent to GNews. */
+  /** The literal query sent to GNews (fallback wire). */
   query: string;
   /** Human label for the filter chip. */
   label: string;
+  /**
+   * The native FreeNewsAPI topic this beat maps to. FreeNewsAPI has a fixed
+   * topic taxonomy, so a beat like "EVs" reads from "automotive" and is then
+   * narrowed by title keywords in the route.
+   */
+  native: string;
+  /** Extra title terms that keep a broad native topic on-beat. */
+  terms?: readonly string[];
 }
 
 export const ECO_TOPICS: readonly EcoTopic[] = [
-  { id: "climate", query: "climate change", label: "Climate" },
-  { id: "sustainability", query: "sustainability", label: "Sustainability" },
-  { id: "renewables", query: "renewable energy", label: "Renewables" },
-  { id: "protection", query: "environment protection", label: "Protection" },
-  { id: "pollution", query: "pollution control", label: "Pollution" },
-  { id: "recycling", query: "recycling waste", label: "Recycling" },
-  { id: "solar", query: "solar energy", label: "Solar" },
-  { id: "evs", query: "electric vehicles", label: "EVs" },
-  { id: "wildlife", query: "wildlife conservation", label: "Wildlife" },
-  { id: "water", query: "water conservation", label: "Water" },
+  { id: "climate", query: "climate change", label: "Climate", native: "environment", terms: ["climate", "warming", "emissions", "carbon", "cop", "weather"] },
+  { id: "sustainability", query: "sustainability", label: "Sustainability", native: "environment", terms: ["sustainab", "green", "net zero", "circular", "esg"] },
+  { id: "renewables", query: "renewable energy", label: "Renewables", native: "energy", terms: ["renewable", "wind", "hydro", "geothermal", "clean energy", "grid"] },
+  { id: "protection", query: "environment protection", label: "Protection", native: "environment", terms: ["protect", "conservation", "reserve", "policy", "ban", "law"] },
+  { id: "pollution", query: "pollution control", label: "Pollution", native: "environment", terms: ["pollution", "smog", "plastic", "toxic", "air quality", "spill"] },
+  { id: "recycling", query: "recycling waste", label: "Recycling", native: "environment", terms: ["recycl", "waste", "landfill", "compost", "circular"] },
+  { id: "solar", query: "solar energy", label: "Solar", native: "energy", terms: ["solar", "photovoltaic", "pv ", "panel"] },
+  { id: "evs", query: "electric vehicles", label: "EVs", native: "automotive", terms: ["electric", "ev ", "evs", "battery", "charging", "tesla"] },
+  { id: "wildlife", query: "wildlife conservation", label: "Wildlife", native: "science", terms: ["wildlife", "species", "conservation", "extinct", "habitat", "animal"] },
+  { id: "water", query: "water conservation", label: "Water", native: "environment", terms: ["water", "drought", "reservoir", "river", "flood", "aquifer"] },
 ];
 
 export type TopicId = (typeof ECO_TOPICS)[number]["id"] | "all";

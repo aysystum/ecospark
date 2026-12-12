@@ -188,7 +188,9 @@ export default async function social({ db, ok, expectError, as, asSuper, one }) 
   // then, in the same transaction — no wait for ends_at.
   await asSuper();
   const t = (await one(`insert into public.user_tasks (user_id, template_id, assigned_on, expires_at)
-    select $1, id, public.local_today($1), now() + interval '6 hours' from public.task_templates where slug = 'thermostat-one-degree' returning id`, [Cy])).id;
+    select $1, id, public.local_today($1), now() + interval '6 hours' from public.task_templates where slug = 'thermostat-one-degree'
+    on conflict (user_id, template_id, assigned_on) do update set expires_at = excluded.expires_at, state = 'active'
+    returning id`, [Cy])).id;
   await as(Cy);
   // Photo proofs are mandatory; the thermostat is an energy checkbox task.
   await db.query("select public.submit_task_proof($1, $2)", [t, JSON.stringify({ proof_url: `${Cy}/thermostat.jpg` })]);
@@ -212,7 +214,9 @@ export default async function social({ db, ok, expectError, as, asSuper, one }) 
   // The loser finishing after the winner: the duel is already settled, so
   // the verification pays the task but pays no second pot.
   const boTask = (await one(`insert into public.user_tasks (user_id, template_id, assigned_on, expires_at)
-    select $1, id, public.local_today($1), now() + interval '6 hours' from public.task_templates where slug = 'thermostat-one-degree' returning id`, [Bo])).id;
+    select $1, id, public.local_today($1), now() + interval '6 hours' from public.task_templates where slug = 'thermostat-one-degree'
+    on conflict (user_id, template_id, assigned_on) do update set expires_at = excluded.expires_at, state = 'active'
+    returning id`, [Bo])).id;
   await as(Bo);
   await db.query("select public.submit_task_proof($1, $2)", [boTask, JSON.stringify({ proof_url: `${Bo}/thermostat.jpg` })]);
   await asSuper();
@@ -300,7 +304,9 @@ export default async function social({ db, ok, expectError, as, asSuper, one }) 
   await db.query("select public.accept_duel($1)", [anyDuel.id]);
   await asSuper();
   const waterTask = (await one(`insert into public.user_tasks (user_id, template_id, assigned_on, expires_at)
-    select $1, id, public.local_today($1) - 1, now() + interval '6 hours' from public.task_templates where slug = 'teach-a-fact' returning id`, [Dee])).id;
+    select $1, id, public.local_today($1) - 1, now() + interval '6 hours' from public.task_templates where slug = 'teach-a-fact'
+    on conflict (user_id, template_id, assigned_on) do update set expires_at = excluded.expires_at, state = 'active'
+    returning id`, [Dee])).id;
   await as(Dee);
   await db.query("select public.submit_task_proof($1, $2)", [waterTask, JSON.stringify({ proof_url: `${Dee}/teach.jpg` })]);
   const anyRow = await one("select state, winner_id from public.duels where id = $1", [anyDuel.id]);
