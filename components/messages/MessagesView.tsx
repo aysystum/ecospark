@@ -664,7 +664,16 @@ function ThreadPane({
     });
   }, [conv.id, hasMore, loadingEarlier, showToast]);
 
-  /* Rendered rows: day separators + messages */
+  /* "Today"/"Yesterday" is a browser-local judgement, so it is resolved after
+     mount. Before that the separator shows the calendar date, which is
+     identical on the server and the client and therefore hydration-safe. */
+  const [now, setNow] = useState<Date | null>(null);
+  useEffect(() => {
+    const id = window.setTimeout(() => setNow(new Date()), 0);
+    return () => window.clearTimeout(id);
+  }, []);
+
+  /* Rendered rows: day separators + messages. */
   const rows = useMemo(() => {
     const all = [...thread, ...pending];
     all.sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
@@ -674,13 +683,13 @@ function ThreadPane({
       const d = new Date(m.createdAt);
       const key = d.toDateString();
       if (key !== lastDay) {
-        out.push({ kind: "day", key: `day-${key}`, label: dayLabel(d) });
+        out.push({ kind: "day", key: `day-${key}`, label: now ? dayLabel(d, now) : d.toLocaleDateString("en-GB", { day: "numeric", month: "short" }) });
         lastDay = key;
       }
       out.push({ kind: "msg", key: m.id, msg: m, pending: m.id.startsWith("pending-") });
     }
     return out;
-  }, [thread, pending]);
+  }, [thread, pending, now]);
 
   let msgIndex = 0;
 

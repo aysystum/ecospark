@@ -34,9 +34,27 @@ export function formatTime(iso: string): string {
   return new Date(iso).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
 }
 
-/** Today / Yesterday / "3 Dec" (+ year when it isn't this one). */
-export function dayLabel(d: Date): string {
-  const now = new Date();
+/**
+ * The timestamp in the viewer's own locale, resolved after mount. Formatting
+ * during SSR uses the *server's* locale, which is a hydration mismatch (React
+ * #418) whenever the two disagree — so the first paint shows a stable
+ * placeholder and the real time fills in immediately after.
+ */
+function Stamp({ iso }: { iso: string }) {
+  const [text, setText] = useState<string | null>(null);
+  useEffect(() => {
+    const id = window.setTimeout(() => setText(formatTime(iso)), 0);
+    return () => window.clearTimeout(id);
+  }, [iso]);
+  return <>{text ?? "--:--"}</>;
+}
+
+/**
+ * Today / Yesterday / "3 Dec" (+ year when it isn't this one). `now` is an
+ * argument, not a call: reading the clock inside a render is impure and makes
+ * server and client disagree across a midnight boundary or a locale change.
+ */
+export function dayLabel(d: Date, now: Date): string {
   const startOf = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
   const diffDays = Math.round((startOf(now) - startOf(d)) / 86_400_000);
   if (diffDays === 0) return "Today";
@@ -115,7 +133,7 @@ export function MessageBubble({
             <p className={cn("mt-1 flex items-center justify-end gap-1.5 text-[0.625rem] tabular text-text-3", mine && "text-right", message.attachment && "px-1.5")}>
               {pending && <Clock className="size-3" aria-hidden />}
               {message.editedAt && !pending && <span>edited</span>}
-              {formatTime(message.createdAt)}
+              <Stamp iso={message.createdAt} />
             </p>
           </div>
         )}
