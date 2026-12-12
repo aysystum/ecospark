@@ -33,6 +33,8 @@ export function KenoGame() {
   const apply = useArenaStore((s) => s.applyResult);
   const balance = useArenaStore((s) => s.balance);
   const maxBet = useArenaStore((s) => s.maxBet);
+  // The rail's ceiling: the tier cap and the spendable balance, whichever is lower.
+  const cap = Math.min(maxBet, balance || maxBet);
   const auto = useAutoplay();
   const strategy = useBetStrategy();
   const table = useMemo(() => kenoPaytable(picks.length || 1), [picks.length]);
@@ -84,7 +86,7 @@ export function KenoGame() {
           ]}
         />
 
-        <SkBetAmount value={stake} onChange={setStake} disabled={auto.running} cap={Math.max(stake, balance)} />
+        <SkBetAmount value={stake} onChange={setStake} disabled={auto.running} cap={cap} />
 
         <SkField label="Picks" readout={`${picks.length}/10`}>
           <div className="grid grid-cols-2 gap-2">
@@ -129,7 +131,7 @@ export function KenoGame() {
           </SkPodium>
         ) : (
           <SkPodium
-            disabled={pending || picks.length === 0 || stake > balance}
+            disabled={pending || picks.length === 0 || stake > cap}
             onClick={() =>
               tab === "auto"
                 ? void auto.start(
@@ -139,7 +141,7 @@ export function KenoGame() {
                       stopLoss: stopLoss ? Number(stopLoss) : null,
                       strategy: strategy.config,
                       base: stake,
-                      cap: Math.min(maxBet, balance || maxBet),
+                      cap,
                     },
                     drawOnce,
                   )
@@ -221,6 +223,9 @@ export function TowerGame() {
   const setTower = useArenaStore((s) => s.setTower);
   const apply = useArenaStore((s) => s.applyResult);
   const balance = useArenaStore((s) => s.balance);
+  const maxBet = useArenaStore((s) => s.maxBet);
+  // The rail's ceiling: the tier cap and the spendable balance, whichever is lower.
+  const cap = Math.min(maxBet, balance || maxBet);
   const [difficulty, setDifficulty] = useState<keyof typeof TOWER_DIFFICULTIES>("medium");
   const [stake, setStake] = useState(100);
   const [pending, setPending] = useState(false);
@@ -277,6 +282,9 @@ export function TowerGame() {
   }
 
   const currentRow = v?.picks.length ?? 0;
+  // What cashing out now actually pays: the cleared rungs' multiplier. The
+  // round's own `multiplier` is 0 until it settles, so it cannot be used here.
+  const cashOutMult = currentRow > 0 ? (rowsShown[currentRow - 1]?.multiplier ?? 1) : 1;
 
   return (
     <div className="sk-game" data-game="tower">
@@ -297,18 +305,18 @@ export function TowerGame() {
           </select>
         </SkField>
 
-        <SkBetAmount value={stake} onChange={setStake} disabled={active || pending} cap={Math.max(stake, balance)} />
+        <SkBetAmount value={stake} onChange={setStake} disabled={active || pending} cap={cap} />
 
         {active && v ? (
           <>
             <SkStat label={`Row ${currentRow + 1} pays`} value={`${(rowsShown[currentRow]?.multiplier ?? 1).toFixed(2)}×`} tone="up" />
             <SkPodium tone="gold" onClick={cashOut} disabled={pending || currentRow === 0}>
-              {currentRow === 0 ? "Climb a row first" : `Cash out ${formatSpark(Math.floor(v.stake * v.multiplier))}`}
+              {currentRow === 0 ? "Climb a row first" : `Cash out ${formatSpark(Math.floor(v.stake * cashOutMult))}`}
             </SkPodium>
             <p className="sk-readout px-1">Pick one tile per floor — the traps are already sealed server-side.</p>
           </>
         ) : (
-          <SkPodium onClick={start} disabled={pending || stake > balance}>
+          <SkPodium onClick={start} disabled={pending || stake > cap}>
             {pending ? "Setting the traps…" : `Climb — ${formatSpark(stake)}`}
           </SkPodium>
         )}
@@ -384,6 +392,11 @@ export function TowerGame() {
 const WHEEL_COLORS = ["#46f0a0", "#4fc3f7", "#a78bfa", "#ffcb5c", "#ff8fab", "#67e8f9", "#b8f56a", "#f7b267"];
 
 export function WheelGame() {
+  const apply = useArenaStore((s) => s.applyResult);
+  const balance = useArenaStore((s) => s.balance);
+  const maxBet = useArenaStore((s) => s.maxBet);
+  // The rail's ceiling: the tier cap and the spendable balance, whichever is lower.
+  const cap = Math.min(maxBet, balance || maxBet);
   const [segments, setSegments] = useState<10 | 20 | 50>(20);
   const [risk, setRisk] = useState<"low" | "medium" | "high">("medium");
   const [stake, setStake] = useState(100);
@@ -391,8 +404,6 @@ export function WheelGame() {
   const [spinTo, setSpinTo] = useState<number | null>(null);
   const [landed, setLanded] = useState<{ segment: number; mult: number; payout: number } | null>(null);
   const [history, setHistory] = useState<number[]>([]);
-  const apply = useArenaStore((s) => s.applyResult);
-  const balance = useArenaStore((s) => s.balance);
   const layout = useMemo(() => wheelLayout(segments, risk), [segments, risk]);
 
   async function bet() {
@@ -423,7 +434,7 @@ export function WheelGame() {
   return (
     <div className="sk-game" data-game="wheel">
       <aside className="sk-sidebar">
-        <SkBetAmount value={stake} onChange={setStake} disabled={pending} cap={Math.max(stake, balance)} />
+        <SkBetAmount value={stake} onChange={setStake} disabled={pending} cap={cap} />
 
         <SkField label="Segments">
           <select className="sk-select" value={segments} disabled={pending} aria-label="Segments" onChange={(e) => setSegments(Number(e.target.value) as 10 | 20 | 50)}>
@@ -441,7 +452,7 @@ export function WheelGame() {
           </select>
         </SkField>
 
-        <SkPodium onClick={bet} disabled={pending || stake > balance}>
+        <SkPodium onClick={bet} disabled={pending || stake > cap}>
           {pending ? "Spinning…" : `Spin — ${formatSpark(stake)}`}
         </SkPodium>
 
@@ -535,6 +546,8 @@ export function BlackjackGame() {
   const setBlackjack = useArenaStore((s) => s.setBlackjack);
   const apply = useArenaStore((s) => s.applyResult);
   const balance = useArenaStore((s) => s.balance);
+  const maxBet = useArenaStore((s) => s.maxBet);
+  const cap = Math.min(maxBet, balance || maxBet);
   const [stake, setStake] = useState(100);
   const [pending, setPending] = useState(false);
   const [view, setView] = useState<BlackjackView | null>(open);
@@ -605,8 +618,8 @@ export function BlackjackGame() {
           </>
         ) : (
           <>
-            <SkBetAmount value={stake} onChange={setStake} disabled={pending} cap={Math.max(stake, balance)} />
-            <SkPodium onClick={start} disabled={pending || stake > balance}>
+            <SkBetAmount value={stake} onChange={setStake} disabled={pending} cap={cap} />
+            <SkPodium onClick={start} disabled={pending || stake > cap}>
               {pending ? "Dealing…" : `Deal — ${formatSpark(stake)}`}
             </SkPodium>
             <SkStat label="Rule" value="BJ pays 3:2" />

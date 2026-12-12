@@ -21,8 +21,8 @@ export interface FeedPost {
   tier: number;
   body: string;
   kind: string;
-  /** task_proof media renders as a verified-action chip. */
-  media: { type?: string; title?: string; category?: string; spark?: number; co2_grams?: number; url?: string }[];
+  /** task_proof chips render verified actions; image/video entries render as media grids. */
+  media: { type?: string; title?: string; category?: string; spark?: number; co2_grams?: number; url?: string; w?: number; h?: number }[];
   likeCount: number;
   commentCount: number;
   viewerLiked: boolean;

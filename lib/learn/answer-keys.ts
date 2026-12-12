@@ -16,4 +16,8 @@ export const QUIZ_KEYS: Record<string, readonly number[]> = {
   "grid-futures": [1, 2, 0, 1, 1],
   "circular-cities": [1, 2, 1, 0, 1],
   "regenerative-food": [1, 2, 0, 1, 2],
+  "climate-literacy-depth": [0, 1, 0, 0, 1],
+  "sustainable-habits": [0, 0, 0, 0, 1],
+  "home-energy-efficiency": [0, 0, 0, 0, 1],
+  "urban-biodiversity": [0, 0, 0, 0, 0],
 };

@@ -48,8 +48,27 @@ export interface TodayTask {
   expiresAt: string;
   /** Why the last proof was bounced — the reviewer's or the model's reason. */
   reviewNote?: string | null;
+  /** Why an approval passed, when staff attached one (§1.2). */
+  approveNote?: string | null;
+  /** Topic hero image for the card — a public media-bucket path. */
+  imageUrl?: string | null;
   /** Quiz questions for quiz proofs (answers stay server-side). */
   quiz?: { q: string; options: string[] }[];
+}
+
+/** The viewer's own proposed tasks, pending staff review (§1.6). */
+export interface ProposedTask {
+  id: string;
+  title: string;
+  description: string;
+  category: TaskCategory;
+  difficulty: number;
+  spark: number;
+  imageUrl: string | null;
+  proof: ProofType;
+  state: "pending_review" | "rejected";
+  note: string | null;
+  createdAt: string;
 }
 
 export interface LeaderboardNeighbour {

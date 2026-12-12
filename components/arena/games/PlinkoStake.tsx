@@ -251,6 +251,8 @@ export function PlinkoGame() {
   const apply = useArenaStore((s) => s.applyResult);
   const balance = useArenaStore((s) => s.balance);
   const maxBet = useArenaStore((s) => s.maxBet);
+  // The rail's ceiling: the tier cap and the spendable balance, whichever is lower.
+  const cap = Math.min(maxBet, balance || maxBet);
   const boardRef = useRef<PlinkoBoard | null>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
@@ -271,8 +273,20 @@ export function PlinkoGame() {
   }, [rows]);
 
   const autoTimer = useRef(0);
-  useEffect(() => () => window.clearInterval(autoTimer.current), []);
+  /** Bumped on stop/restart so a tick already awaiting `drop` cannot fire again. */
+  const autoRun = useRef(0);
+  const autoStopped = useRef(true);
+  useEffect(
+    () => () => {
+      autoStopped.current = true;
+      autoRun.current += 1;
+      window.clearInterval(autoTimer.current);
+    },
+    [],
+  );
   const stopAuto = () => {
+    autoStopped.current = true;
+    autoRun.current += 1;
     window.clearInterval(autoTimer.current);
     setAutoLeft(0);
   };
@@ -304,13 +318,19 @@ export function PlinkoGame() {
 
   const runAuto = (count: number) => {
     stopAuto();
-    let left = count;
+    autoStopped.current = false;
+    const runId = autoRun.current;
+    let left = Math.max(1, Math.min(500, Math.floor(count) || 1));
     setAutoLeft(left);
     const tick = async () => {
+      // A manual stop, a tab change or a new run since this tick was queued:
+      // no further bets, and no resurrecting the counter.
+      if (autoStopped.current || autoRun.current !== runId) return;
       if (left <= 0) return stopAuto();
       left -= 1;
       setAutoLeft(left);
       const ok = await drop(true);
+      if (autoStopped.current || autoRun.current !== runId) return;
       if (!ok) return stopAuto();
       if (left === 0) stopAuto();
     };
@@ -335,7 +355,7 @@ export function PlinkoGame() {
           ]}
         />
 
-        <SkBetAmount value={stake} onChange={setStake} disabled={autoLeft > 0} cap={Math.min(maxBet, balance || maxBet)} />
+        <SkBetAmount value={stake} onChange={setStake} disabled={autoLeft > 0} cap={cap} />
 
         <SkField label="Risk">
           <select className="sk-select" value={risk} onChange={(e) => setRisk(e.target.value as PlinkoRisk)} disabled={autoLeft > 0} aria-label="Risk level">
@@ -366,7 +386,7 @@ export function PlinkoGame() {
             Stop auto ({autoLeft} left)
           </SkPodium>
         ) : (
-          <SkPodium onClick={() => (tab === "auto" ? runAuto(10) : void drop())} disabled={pending || stake > balance}>
+          <SkPodium onClick={() => (tab === "auto" ? runAuto(10) : void drop())} disabled={pending || stake > cap}>
             <ChevronDown className="mr-1.5 inline size-4" aria-hidden />
             {pending ? "Dropping…" : tab === "auto" ? `Auto bet ×10` : `Drop ball — ${formatSpark(stake)}`}
           </SkPodium>

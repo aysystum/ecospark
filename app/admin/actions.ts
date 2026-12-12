@@ -10,6 +10,7 @@ import { env, isDemoMode } from "@/lib/env";
 import { friendlyError } from "@/lib/settings/errors";
 import { getAnonSupabase } from "@/lib/supabase/anon";
 import { appRoleOf, hasRole, type AppRole } from "@/lib/supabase/proxy";
+import { getAdminSupabase } from "@/lib/supabase/admin";
 import { getServerSupabase } from "@/lib/supabase/server";
 
 /**
@@ -58,6 +59,8 @@ export interface AdminMetrics {
 export interface AdminSubmission {
   id: string;
   username: string;
+  displayName: string;
+  avatarUrl: string | null;
   taskTitle: string;
   submittedAt: string;
   proofUrl: string | null;
@@ -143,7 +146,7 @@ export async function getAdminData(): Promise<AdminData> {
     supabase.rpc("admin_metrics"),
     supabase
       .from("user_tasks")
-      .select("id, submitted_at, proof_url, ai_verdict, task_templates(title), profiles:user_id(username)")
+      .select("id, submitted_at, proof_url, ai_verdict, user_id, task_templates(title, category, proof_hint), profiles:user_id(username, display_name, avatar_url)")
       .eq("state", "submitted")
       .order("submitted_at", { ascending: true })
       .limit(30),
@@ -188,10 +191,12 @@ export async function getAdminData(): Promise<AdminData> {
     },
     submissions: ((subs.data ?? []) as Record<string, unknown>[]).map((s) => {
       const tt = s.task_templates as { title: string } | { title: string }[] | null;
-      const p = s.profiles as { username: string } | null;
+      const p = s.profiles as { username: string; display_name: string | null; avatar_url: string | null } | null;
       return {
         id: String(s.id),
         username: p?.username ?? "?",
+        displayName: p?.display_name || p?.username || "?",
+        avatarUrl: p?.avatar_url ?? null,
         taskTitle: Array.isArray(tt) ? (tt[0]?.title ?? "Task") : (tt?.title ?? "Task"),
         submittedAt: String(s.submitted_at ?? ""),
         proofUrl: (s.proof_url as string | null) ?? null,
@@ -812,4 +817,351 @@ export async function listCatalogAction(): Promise<
       .filter((i) => i.type === "loot_box")
       .map((b) => ({ ...b, entries: entryByBox.get(b.id) ?? [] })),
   };
+}
+
+/* ── Custom-task proposals (§1.6) ───────────────────────────────────────── */
+
+export interface AdminProposal {
+  id: string;
+  slug: string;
+  title: string;
+  description: string;
+  category: string;
+  difficulty: number;
+  basePoints: number;
+  imageUrl: string | null;
+  proofType: string;
+  authorId: string;
+  authorUsername: string;
+  createdAt: string;
+}
+
+export async function listPendingProposalsAction(): Promise<{ ok: true; proposals: AdminProposal[] } | { ok: false; error: string }> {
+  const supabase = await getServerSupabase();
+  if (!supabase) return { ok: false, error: friendlyError("not_authenticated") };
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!hasRole(user, "moderator")) return { ok: false, error: friendlyError("not_authenticated") };
+
+  const { data, error } = await supabase.rpc("admin_pending_proposals");
+  if (error) return { ok: false, error: "The proposal queue didn't load." };
+  return {
+    ok: true,
+    proposals: ((data ?? []) as Record<string, unknown>[]).map((r) => ({
+      id: String(r.id),
+      slug: String(r.slug ?? ""),
+      title: String(r.title),
+      description: String(r.description ?? ""),
+      category: String(r.category ?? "nature"),
+      difficulty: Number(r.difficulty ?? 2),
+      basePoints: Number(r.base_points ?? 30),
+      imageUrl: (r.image_url as string | null) ?? null,
+      proofType: String(r.proof_type ?? "photo"),
+      authorId: String(r.author_id ?? ""),
+      authorUsername: String(r.author_username ?? "unknown"),
+      createdAt: String(r.created_at ?? ""),
+    })),
+  };
+}
+
+const moderateProposalSchema = z.object({
+  proposalId: z.string().uuid(),
+  approve: z.boolean(),
+  note: z.string().trim().max(280).optional().nullable(),
+});
+
+export async function moderateProposalAction(input: unknown): Promise<{ ok: true } | { ok: false; error: string }> {
+  const parsed = moderateProposalSchema.safeParse(input);
+  if (!parsed.success) return { ok: false, error: "That decision didn't parse." };
+  if (!parsed.data.approve && (parsed.data.note == null || parsed.data.note.length < 4)) {
+    return { ok: false, error: "A rejection needs a reason — the author sees it." };
+  }
+  const supabase = await getServerSupabase();
+  if (!supabase) return { ok: false, error: friendlyError("not_authenticated") };
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!hasRole(user, "moderator")) return { ok: false, error: friendlyError("not_authenticated") };
+  if (!rateLimit("admin-proposals", 40, 60_000).ok) return { ok: false, error: friendlyError("rate_limited") };
+
+  const { error } = await supabase.rpc("moderate_custom_task", {
+    p_template: parsed.data.proposalId,
+    p_approve: parsed.data.approve,
+    p_note: parsed.data.note ?? null,
+  });
+  if (error) return { ok: false, error: error.message.includes("review_reason_required") ? "A rejection needs a reason." : "The decision didn't land." };
+  revalidatePath("/admin");
+  return { ok: true };
+}
+
+/* ── Roles, profiles, bulk (§4) ─────────────────────────────────────────── */
+
+const roleSchema = z.object({ userId: z.string().uuid(), role: z.enum(["support", "moderator", "owner"]) });
+
+/**
+ * Role changes write auth.users.raw_app_meta_data — service-role territory.
+ * The audit row is appended with the admin's own identity so the trail stays
+ * complete.
+ */
+export async function setUserRoleAction(input: unknown): Promise<{ ok: true } | { ok: false; error: string }> {
+  const parsed = roleSchema.safeParse(input);
+  if (!parsed.success) return { ok: false, error: "That role assignment didn't parse." };
+  const supabase = await getServerSupabase();
+  if (!supabase) return { ok: false, error: friendlyError("not_authenticated") };
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!hasRole(user, "owner")) return { ok: false, error: "Only an owner can change roles." };
+  const admin = getAdminSupabase();
+  if (!admin) return { ok: false, error: "The service key isn't configured, so roles can't be edited." };
+
+  const { error } = await admin.auth.admin.updateUserById(parsed.data.userId, {
+    app_metadata: { app_role: parsed.data.role },
+  });
+  if (error) return { ok: false, error: "The role didn't land — Supabase refused it." };
+  await admin.from("admin_audit_log").insert({
+    admin_id: user?.id ?? null,
+    action: "user.role",
+    target_type: "profile",
+    target_id: parsed.data.userId,
+    after: { role: parsed.data.role },
+  });
+  revalidatePath("/admin");
+  return { ok: true };
+}
+
+const profileEditSchema = z.object({
+  userId: z.string().uuid(),
+  displayName: z.string().trim().min(2).max(40).optional(),
+  bio: z.string().trim().max(280).optional(),
+});
+
+export async function updateUserProfileAction(input: unknown): Promise<{ ok: true } | { ok: false; error: string }> {
+  const parsed = profileEditSchema.safeParse(input);
+  if (!parsed.success) return { ok: false, error: "A display name needs 2–40 characters; bios cap at 280." };
+  const supabase = await getServerSupabase();
+  if (!supabase) return { ok: false, error: friendlyError("not_authenticated") };
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!hasRole(user, "support")) return { ok: false, error: friendlyError("not_authenticated") };
+  if (!rateLimit("admin-profile", 30, 60_000).ok) return { ok: false, error: friendlyError("rate_limited") };
+
+  const { error } = await supabase.rpc("admin_update_profile", {
+    p_user: parsed.data.userId,
+    p_display_name: parsed.data.displayName ?? null,
+    p_bio: parsed.data.bio ?? null,
+  });
+  if (error) return { ok: false, error: "The profile edit didn't land." };
+  revalidatePath("/admin");
+  return { ok: true };
+}
+
+const bulkSchema = z.object({
+  userIds: z.array(z.string().uuid()).min(1).max(50),
+  days: z.number().int().min(1).max(365),
+  note: z.string().trim().min(4).max(280),
+});
+
+export async function bulkSuspendAction(input: unknown): Promise<{ ok: true; affected: number } | { ok: false; error: string }> {
+  const parsed = bulkSchema.safeParse(input);
+  if (!parsed.success) return { ok: false, error: "Pick accounts, give days (1–365) and a reason." };
+  const supabase = await getServerSupabase();
+  if (!supabase) return { ok: false, error: friendlyError("not_authenticated") };
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!hasRole(user, "moderator")) return { ok: false, error: friendlyError("not_authenticated") };
+  if (!rateLimit("admin-bulk", 10, 60_000).ok) return { ok: false, error: friendlyError("rate_limited") };
+
+  const { data, error } = await supabase.rpc("admin_bulk_suspend", {
+    p_users: parsed.data.userIds,
+    p_days: parsed.data.days,
+    p_note: parsed.data.note,
+  });
+  if (error) return { ok: false, error: "The bulk suspension didn't land." };
+  revalidatePath("/admin");
+  return { ok: true, affected: Number(data ?? 0) };
+}
+
+/** Paged audit log with filters (§3.3). */
+
+export async function listAuditAction(input: {
+  action?: string;
+  adminId?: string;
+  since?: string;
+  limit?: number;
+  offset?: number;
+}): Promise<{ ok: true; rows: { id: string; action: string; targetType: string | null; targetId: string | null; adminId: string | null; before: unknown; after: unknown; createdAt: string }[]; total: number } | { ok: false; error: string }> {
+  const supabase = await getServerSupabase();
+  if (!supabase) return { ok: false, error: friendlyError("not_authenticated") };
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!hasRole(user, "support")) return { ok: false, error: friendlyError("not_authenticated") };
+
+  let q = supabase
+    .from("admin_audit_log")
+    .select("id, action, target_type, target_id, admin_id, before, after, created_at", { count: "exact" })
+    .order("created_at", { ascending: false })
+    .range(input.offset ?? 0, (input.offset ?? 0) + (input.limit ?? 50) - 1);
+  if (input.action) q = q.ilike("action", `${input.action}%`);
+  if (input.adminId) q = q.eq("admin_id", input.adminId);
+  if (input.since) q = q.gte("created_at", input.since);
+
+  const { data, error, count } = await q;
+  if (error) return { ok: false, error: "The audit log didn't load." };
+  return {
+    ok: true,
+    rows: ((data ?? []) as Record<string, unknown>[]).map((r) => ({
+      id: String(r.id),
+      action: String(r.action),
+      targetType: (r.target_type as string | null) ?? null,
+      targetId: (r.target_id as string | null) ?? null,
+      adminId: (r.admin_id as string | null) ?? null,
+      before: r.before ?? null,
+      after: r.after ?? null,
+      createdAt: String(r.created_at),
+    })),
+    total: count ?? 0,
+  };
+}
+
+/* ── GIF packs (§ Messages) ─────────────────────────────────────────────── */
+
+export interface GifPack {
+  id: string;
+  slug: string;
+  name: string;
+  description: string | null;
+  position: number;
+  stickers: { id: string; label: string; url: string; tags: string; position: number }[];
+}
+
+export async function listGifPacksAction(): Promise<{ ok: true; packs: GifPack[] } | { ok: false; error: string }> {
+  const supabase = await getServerSupabase();
+  if (!supabase) return { ok: false, error: friendlyError("not_authenticated") };
+  const { data, error } = await supabase
+    .from("gif_packs")
+    .select("id, slug, name, description, position, active, gif_stickers(id, label, url, tags, position, active)")
+    .order("position", { ascending: true })
+    .order("name", { ascending: true });
+  if (error) return { ok: false, error: "The GIF packs didn't load." };
+  const packs = ((data ?? []) as Record<string, unknown>[]).map((p) => ({
+    id: String(p.id),
+    slug: String(p.slug),
+    name: String(p.name),
+    description: (p.description as string | null) ?? null,
+    position: Number(p.position ?? 100),
+    stickers: (((p.gif_stickers as Record<string, unknown>[] | null) ?? [])
+      .filter((s) => s.active !== false)
+      .map((s) => ({ id: String(s.id), label: String(s.label), url: String(s.url), tags: String(s.tags ?? ""), position: Number(s.position ?? 100) }))
+      .sort((a, b) => a.position - b.position)),
+  }));
+  return { ok: true, packs };
+}
+
+const packSchema = z.object({
+  id: z.string().uuid().nullable(),
+  slug: z.string().regex(/^[a-z0-9][a-z0-9-]{1,40}$/, "Use lowercase letters, numbers and dashes."),
+  name: z.string().min(2).max(60),
+  description: z.string().max(160).nullable(),
+  position: z.number().int().min(0).max(9999),
+  active: z.boolean(),
+});
+
+export async function saveGifPackAction(input: z.input<typeof packSchema>): Promise<{ ok: boolean; error?: string; id?: string }> {
+  const parsed = packSchema.safeParse(input);
+  if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Check the pack details." };
+  const supabase = await getServerSupabase();
+  if (!supabase) return { ok: false, error: friendlyError("not_authenticated") };
+  const { data, error } = await supabase.rpc("admin_upsert_gif_pack", {
+    p_id: parsed.data.id,
+    p_slug: parsed.data.slug,
+    p_name: parsed.data.name,
+    p_description: parsed.data.description,
+    p_position: parsed.data.position,
+    p_active: parsed.data.active,
+  });
+  if (error) return { ok: false, error: friendlyError(error.message) };
+  revalidatePath("/admin");
+  revalidatePath("/messages");
+  return { ok: true, id: String(data) };
+}
+
+export async function deleteGifPackAction(id: string): Promise<{ ok: boolean; error?: string }> {
+  if (!z.string().uuid().safeParse(id).success) return { ok: false, error: "That pack doesn't exist." };
+  const supabase = await getServerSupabase();
+  if (!supabase) return { ok: false, error: friendlyError("not_authenticated") };
+  const { error } = await supabase.rpc("admin_delete_gif_pack", { p_id: id });
+  if (error) return { ok: false, error: friendlyError(error.message) };
+  revalidatePath("/admin");
+  revalidatePath("/messages");
+  return { ok: true };
+}
+
+const stickerSchema = z.object({
+  id: z.string().uuid().nullable(),
+  pack: z.string().uuid(),
+  label: z.string().min(1).max(60),
+  url: z.string().url().refine((u) => /^https?:\/\//.test(u), "Use an https URL."),
+  tags: z.string().max(160),
+  position: z.number().int().min(0).max(9999),
+});
+
+export async function saveGifStickerAction(input: z.input<typeof stickerSchema>): Promise<{ ok: boolean; error?: string; id?: string }> {
+  const parsed = stickerSchema.safeParse(input);
+  if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Check the sticker details." };
+  const supabase = await getServerSupabase();
+  if (!supabase) return { ok: false, error: friendlyError("not_authenticated") };
+  const { data, error } = await supabase.rpc("admin_upsert_gif_sticker", {
+    p_id: parsed.data.id,
+    p_pack: parsed.data.pack,
+    p_label: parsed.data.label,
+    p_url: parsed.data.url,
+    p_tags: parsed.data.tags,
+    p_position: parsed.data.position,
+  });
+  if (error) return { ok: false, error: friendlyError(error.message) };
+  revalidatePath("/admin");
+  revalidatePath("/messages");
+  return { ok: true, id: String(data) };
+}
+
+export async function deleteGifStickerAction(id: string): Promise<{ ok: boolean; error?: string }> {
+  if (!z.string().uuid().safeParse(id).success) return { ok: false, error: "That sticker doesn't exist." };
+  const supabase = await getServerSupabase();
+  if (!supabase) return { ok: false, error: friendlyError("not_authenticated") };
+  const { error } = await supabase.rpc("admin_delete_gif_sticker", { p_id: id });
+  if (error) return { ok: false, error: friendlyError(error.message) };
+  revalidatePath("/admin");
+  revalidatePath("/messages");
+  return { ok: true };
+}
+
+/**
+ * GIF uploads land in the public `gifs` bucket. The bucket allows authenticated
+ * inserts, but the action is admin-gated here so a member cannot fill it.
+ */
+export async function uploadGifAction(form: FormData): Promise<{ ok: true; url: string } | { ok: false; error: string }> {
+  const supabase = await getServerSupabase();
+  if (!supabase) return { ok: false, error: friendlyError("not_authenticated") };
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!hasRole(user, "moderator")) return { ok: false, error: "Only staff can add stickers." };
+
+  const file = form.get("file");
+  if (!(file instanceof File) || file.size === 0) return { ok: false, error: "Choose a file first." };
+  if (file.size > 6 * 1024 * 1024) return { ok: false, error: "Stickers cap at 6 MB." };
+  const ok = ["image/gif", "image/webp", "image/png", "image/jpeg"];
+  if (!ok.includes(file.type)) return { ok: false, error: "Use a GIF, WebP or PNG." };
+
+  const ext = file.type === "image/gif" ? "gif" : file.type === "image/webp" ? "webp" : file.type === "image/png" ? "png" : "jpg";
+  const path = `stickers/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`;
+  const { error } = await supabase.storage.from("gifs").upload(path, await file.arrayBuffer(), { contentType: file.type, upsert: false });
+  if (error) return { ok: false, error: "The upload failed — try again." };
+  const { data } = supabase.storage.from("gifs").getPublicUrl(path);
+  return { ok: true, url: data.publicUrl };
 }

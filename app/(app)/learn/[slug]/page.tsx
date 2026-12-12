@@ -11,6 +11,7 @@ import { readLearnState } from "@/lib/learn/demo-progress";
 import { liveProgressMap } from "@/lib/learn/live";
 import { CoursePlayer } from "@/components/learn/CoursePlayer";
 import { Skeleton } from "@/components/ui/Skeleton";
+import { PageViewTracker } from "@/components/shell/PageViewTracker";
 
 /** Per-request route: render on demand rather than blocking the prerender. */
 export const instant = false;

@@ -93,4 +93,72 @@ describe("bet strategies", () => {
     expect(cfg.maxSteps).toBe(1);
     expect(cfg.percent).toBe(500);
   });
+
+  it("restarts the Martingale ladder from base once the cap flattens a rung", () => {
+    // 100 → 200 → 400, but the table only takes 300: the third loss cannot be
+    // recovered by doubling, so the ladder must not sit on the capped 300.
+    const cfg = { ...flat, id: "martingale" as const, factor: 2, maxSteps: 6 };
+    let run = startRun(cfg, 100);
+    run = nextStake(cfg, run, "loss", 300);
+    expect(run.stake).toBe(200);
+    run = nextStake(cfg, run, "loss", 300);
+    expect(run.stake).toBe(300);
+    expect(run.step).toBe(0);
+    // The round after that is back at the anchor, ready for a clean run.
+    run = nextStake(cfg, run, "loss", 300);
+    expect(run.stake).toBe(200);
+  });
+
+  it("never posts a Martingale stake above the table cap, even on the top rung", () => {
+    const cfg = { ...flat, id: "martingale" as const, factor: 2, maxSteps: 20 };
+    let run = startRun(cfg, 1_000);
+    for (let i = 0; i < 25; i++) {
+      run = nextStake(cfg, run, "loss", 5_000);
+      expect(run.stake).toBeLessThanOrEqual(5_000);
+      expect(run.stake).toBeGreaterThanOrEqual(MIN_STAKE);
+    }
+  });
+
+  it("can walk Fibonacci past the old eleven-rung table without stalling", () => {
+    const cfg = { ...flat, id: "fibonacci" as const };
+    let run = startRun(cfg, 10);
+    for (let i = 0; i < 12; i++) run = nextStake(cfg, run, "loss", 100_000);
+    // 10 × FIB[12] = 2_330 — a ladder that stopped at 89 would be stuck at 890.
+    expect(run.stake).toBe(2_330);
+  });
+
+  it("keeps D'Alembert walking both directions within [min, cap]", () => {
+    const cfg = { ...flat, id: "dalembert" as const };
+    let run = startRun(cfg, 100);
+    run = nextStake(cfg, run, "loss", 10_000);
+    expect(run.stake).toBe(200);
+    run = nextStake(cfg, run, "loss", 10_000);
+    expect(run.stake).toBe(300);
+    run = nextStake(cfg, run, "win", 10_000);
+    expect(run.stake).toBe(200);
+    run = nextStake(cfg, run, "win", 10_000);
+    expect(run.stake).toBe(100);
+    run = nextStake(cfg, run, "win", 10_000);
+    expect(run.stake).toBe(MIN_STAKE);
+  });
+
+  it("holds every ladder still on a push", () => {
+    const cfg = { ...flat, id: "martingale" as const, factor: 2, maxSteps: 6 };
+    let run = startRun(cfg, 100);
+    run = nextStake(cfg, run, "loss", 100_000);
+    expect(run.stake).toBe(200);
+    // A break-even round must not double the ladder.
+    run = nextStake(cfg, run, "push", 100_000);
+    expect(run.stake).toBe(200);
+    expect(run.step).toBe(1);
+    run = nextStake(cfg, run, "loss", 100_000);
+    expect(run.stake).toBe(400);
+
+    const dal = { ...flat, id: "dalembert" as const };
+    let d = startRun(dal, 100);
+    d = nextStake(dal, d, "loss", 100_000);
+    expect(d.stake).toBe(200);
+    d = nextStake(dal, d, "push", 100_000);
+    expect(d.stake).toBe(200);
+  });
 });

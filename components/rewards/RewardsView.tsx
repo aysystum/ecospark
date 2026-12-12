@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { AnimatePresence, motion } from "motion/react";
@@ -76,10 +76,23 @@ export function RewardsView({
 
   const bySlug = useMemo(() => new Map(catalog.items.map((i) => [i.slug, i])), [catalog.items]);
   const owned = useMemo(() => new Set(data.owned.map((o) => o.slug)), [data.owned]);
+  // The server's snapshot seeds the map; every action's fresh `data.owned`
+  // takes over from there. Reading the prop unconditionally was the bug that
+  // made Equip look like a dead button — the prop never changes after mount,
+  // so the UI kept rendering the loadout from page load.
+  // The server snapshot seeds the map; every action's fresh `data.owned` then
+  // takes over, because `run()` replaces `data` with the action's own view.
+  // Deriving beats mirroring in state: there is nothing to go stale, and no
+  // prop/state race to reconcile.
   const equipped = useMemo(() => {
-    if (equippedBySlot && Object.keys(equippedBySlot).length > 0) return new Map(Object.entries(equippedBySlot));
     const map = new Map<string, string>();
-    for (const o of data.owned) if (o.equipped) map.set(slotFor(bySlug.get(o.slug)?.type ?? "") ?? "", o.slug);
+    for (const [slot, slug] of Object.entries(equippedBySlot ?? {})) map.set(slot, slug);
+    for (const o of data.owned) {
+      const slot = slotFor(bySlug.get(o.slug)?.type ?? "");
+      if (!slot) continue;
+      if (o.equipped) map.set(slot, o.slug);
+      else if (map.get(slot) === o.slug) map.delete(slot);
+    }
     return map;
   }, [equippedBySlot, data.owned, bySlug]);
 
@@ -93,6 +106,9 @@ export function RewardsView({
     if (r.data) {
       setData(r.data);
       applyWallet({ balance: r.data.balance, locked: 0 });
+      // `data` now carries the action's own ownership list, so `equipped`
+      // recomputes itself; refresh only warms the server snapshot.
+      router.refresh();
     } else if (mode === "live") {
       router.refresh();
     }

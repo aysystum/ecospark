@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useRef, useState, useTransition, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useTransition, type ReactNode } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
   Activity,
@@ -16,9 +16,12 @@ import {
   Gamepad2,
   Gift,
   History,
+  ImagePlay,
   Layers,
+  Lightbulb,
   Loader2,
   LogOut,
+  Plus,
   Megaphone,
   RefreshCw,
   Search,
@@ -33,7 +36,12 @@ import {
   adjustSparkAction,
   adminSignOutAction,
   broadcastAction,
+  deleteGifStickerAction,
   getAdminData,
+  listGifPacksAction,
+  saveGifPackAction,
+  saveGifStickerAction,
+  uploadGifAction,
   listCatalogAction,
   listUsersAction,
   reconcileLedgerAction,
@@ -45,6 +53,7 @@ import {
   updateLootTableAction,
   updateRewardItemAction,
   type AdminAuditRow,
+  type GifPack,
   type AdminConfigRow,
   type AdminData,
   type AdminGameRow,
@@ -66,9 +75,15 @@ import {
   updateTemplateAction,
   type TaskPoolData,
 } from "@/app/admin/task-pool-actions";
+import NextImage, { type ImageProps } from "next/image";
 import { formatSpark } from "@/lib/economy/format";
+import { resolveMedia } from "@/lib/media";
 import type { PoolTemplateRow } from "@/lib/tasks/dedupe";
 import { cn } from "@/lib/cn";
+import { Avatar } from "@/components/ui/Avatar";
+import { Skeleton } from "@/components/ui/Skeleton";
+import { bulkSuspendAction, listAuditAction, listPendingProposalsAction, moderateProposalAction, setUserRoleAction, type AdminProposal } from "@/app/admin/actions";
+import { REVIEW_PRESETS } from "@/lib/moderation/presets";
 
 /**
  * The staff console. Nine rooms, one rail. Everything rendered here was
@@ -77,17 +92,19 @@ import { cn } from "@/lib/cn";
  * re-checks the same role in the database before it lands.
  */
 
-type Tab = "overview" | "users" | "pool" | "submissions" | "reports" | "economy" | "games" | "rewards" | "audit";
+type Tab = "overview" | "users" | "pool" | "submissions" | "proposals" | "reports" | "economy" | "games" | "rewards" | "gifs" | "audit";
 
 const TABS: { id: Tab; label: string; icon: typeof Gauge; min?: "owner" | "moderator" }[] = [
   { id: "overview", label: "Overview", icon: Gauge },
   { id: "users", label: "People", icon: Users },
   { id: "pool", label: "Task pool", icon: Layers, min: "owner" },
   { id: "submissions", label: "Reviews", icon: ClipboardList },
+  { id: "proposals", label: "Proposals", icon: Lightbulb },
   { id: "reports", label: "Reports", icon: Flag },
   { id: "economy", label: "Economy", icon: Coins, min: "owner" },
   { id: "games", label: "Tables", icon: Gamepad2, min: "owner" },
   { id: "rewards", label: "Rewards", icon: Gift, min: "owner" },
+  { id: "gifs", label: "GIF packs", icon: ImagePlay, min: "moderator" },
   { id: "audit", label: "Audit", icon: History },
 ];
 
@@ -186,10 +203,12 @@ export function AdminConsole({ initial }: { initial: AdminData }) {
               {tab === "users" && "Every grower on one page: balances, streaks, moderation state and direct controls."}
               {tab === "pool" && "The shared curriculum: what is in line, what AI just wrote, and what repeats itself."}
               {tab === "submissions" && "Proofs waiting on a human, with the model's own verdict attached."}
+            {tab === "proposals" && "Member-drafted tasks waiting on a moderator. Approval admits them to the shared line."}
               {tab === "reports" && "Community reports, oldest first."}
               {tab === "economy" && "Every faucet and sink constant, live-editable and versioned."}
               {tab === "games" && "Open or close a table and move its limits, without a deploy."}
               {tab === "rewards" && "Prices, tier gates, supplies and case odds — live, audited, versioned."}
+              {tab === "gifs" && "Curated sticker packs. Members pick them straight from the message composer."}
               {tab === "audit" && "Append-only. Nothing here can be edited or deleted."}
             </p>
           </div>
@@ -206,10 +225,12 @@ export function AdminConsole({ initial }: { initial: AdminData }) {
             {tab === "users" && <People say={say} refresh={refresh} canModerate={can("moderator")} canGrant={can("owner")} isOwner={can("owner")} />}
             {tab === "pool" && <TaskPool onSay={say} canModerate={can("moderator")} />}
             {tab === "submissions" && <Reviews data={data} onSay={say} onRefresh={refresh} />}
+            {tab === "proposals" && <Proposals onSay={say} onRefresh={refresh} />}
             {tab === "reports" && <Reports data={data} onSay={say} onRefresh={refresh} />}
             {tab === "economy" && <Economy data={data} onSay={say} onRefresh={refresh} />}
             {tab === "games" && <Tables data={data} onSay={say} onRefresh={refresh} />}
             {tab === "rewards" && <Rewards onSay={say} onRefresh={refresh} />}
+            {tab === "gifs" && <GifPacks say={say} />}
             {tab === "audit" && <Audit data={data} />}
           </motion.div>
         </AnimatePresence>
@@ -493,6 +514,10 @@ function People({ say, refresh, canModerate, canGrant, isOwner }: { say: (t: "ok
   const [loading, setLoading] = useState(true);
   const [offset, setOffset] = useState(0);
   const [open, setOpen] = useState<string | null>(null);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [bulkDays, setBulkDays] = useState(7);
+  const [bulkNote, setBulkNote] = useState("");
+  const [bulkBusy, setBulkBusy] = useState(false);
   const limit = 25;
   const sayRef = useRef(say);
   useEffect(() => {
@@ -575,11 +600,67 @@ function People({ say, refresh, canModerate, canGrant, isOwner }: { say: (t: "ok
         {loading ? "Loading…" : `${total.toLocaleString()} member${total === 1 ? "" : "s"} · page ${page} of ${pages}`}
       </p>
 
+      {selected.size > 0 && canModerate && (
+        <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-warn/30 bg-warn/[0.06] p-3" role="form" aria-label="Bulk suspension">
+          <span className="text-xs font-semibold text-warn">{selected.size} selected</span>
+          <label className="flex items-center gap-1.5 text-xs text-text-2">
+            suspend
+            <input type="number" min={1} max={365} value={bulkDays} onChange={(e) => setBulkDays(Number(e.target.value))} className="w-16 rounded-lg border border-line bg-ink-1 px-2 py-1.5 text-xs tabular" aria-label="Days" />
+            days
+          </label>
+          <input
+            value={bulkNote}
+            onChange={(e) => setBulkNote(e.target.value)}
+            placeholder="Reason (they see it on login)"
+            className="min-w-48 flex-1 rounded-lg border border-line bg-ink-1 px-3 py-1.5 text-xs"
+            aria-label="Bulk suspension reason"
+          />
+          <button
+            type="button"
+            disabled={bulkBusy || bulkNote.trim().length < 4}
+            onClick={() => {
+              if (!window.confirm(`Suspend ${selected.size} account${selected.size === 1 ? "" : "s"} for ${bulkDays} days?`)) return;
+              setBulkBusy(true);
+              void bulkSuspendAction({ userIds: [...selected], days: bulkDays, note: bulkNote.trim() }).then((r) => {
+                setBulkBusy(false);
+                if (!r.ok) return say("bad", r.error);
+                say("ok", `${r.affected} account${r.affected === 1 ? "" : "s"} suspended.`);
+                setSelected(new Set());
+                setBulkNote("");
+                void load(offset, sort, query);
+              });
+            }}
+            className="rounded-xl border border-danger/40 bg-danger/10 px-3.5 py-1.5 text-xs font-bold text-danger hover:bg-danger/20 disabled:opacity-40"
+          >
+            {bulkBusy ? "Working…" : "Suspend selected"}
+          </button>
+          <button type="button" onClick={() => setSelected(new Set())} className="px-2 text-xs text-text-3 hover:text-text-1">
+            Clear
+          </button>
+        </div>
+      )}
+
       <ul className="space-y-2">
         {(roster?.rows ?? []).map((u) => (
           <li key={u.id} className={cn("rounded-2xl border p-4", u.bannedUntil ? "border-danger/40 bg-danger/[0.06]" : "border-line bg-ink-1/60")}>
             <div className="flex flex-wrap items-center gap-3">
-              <Link href={`/u/${u.username}`} className="min-w-0 flex-1">
+              <input
+                type="checkbox"
+                checked={selected.has(u.id)}
+                onChange={() =>
+                  setSelected((prev) => {
+                    const next = new Set(prev);
+                    if (next.has(u.id)) next.delete(u.id);
+                    else next.add(u.id);
+                    return next;
+                  })
+                }
+                className="size-4 shrink-0 accent-[var(--accent)]"
+                aria-label={`Select ${u.displayName}`}
+              />
+              <Link href={`/u/${u.username}`} className="flex min-w-0 flex-1 items-center gap-2.5">
+                <Avatar username={u.username} displayName={u.displayName} avatarUrl={u.avatarUrl} size="sm" />
+                <span className="min-w-0">
                 <p className="truncate text-sm font-semibold">
                   {u.displayName} <span className="text-xs font-normal text-text-3">@{u.username}</span>
                   {u.shadowBanned && <span className="ml-1.5 rounded bg-warn/10 px-1.5 py-0.5 text-[0.5625rem] font-bold uppercase text-warn">shadow</span>}
@@ -588,6 +669,7 @@ function People({ say, refresh, canModerate, canGrant, isOwner }: { say: (t: "ok
                   tier {u.tier + 1} · {formatSpark(u.balance)} balance · {formatSpark(u.lifetimePoints)} lifetime · {u.streakCurrent}d streak · {u.verifiedTasks} verified
                   {u.bannedUntil && <span className="ml-1 font-semibold text-danger"> · suspended to {new Date(u.bannedUntil).toLocaleDateString()}</span>}
                 </p>
+                </span>
               </Link>
               <button
                 type="button"
@@ -898,12 +980,15 @@ function Section({ title, note, children }: { title: string; note?: string; chil
 function Reviews({ data, onSay, onRefresh }: { data: AdminData; onSay: (t: "ok" | "bad", s: string) => void; onRefresh: () => void }) {
   const [note, setNote] = useState("");
   const [pending, start] = useTransition();
+  const [zoom, setZoom] = useState<string | null>(null);
 
   const review = (taskId: string, approve: boolean) =>
     start(async () => {
-      const r = await reviewSubmissionAction({ taskId, approve, note: note || undefined });
+      // Moderators must say why: the reason reaches the grower (§1.2).
+      const r = await reviewSubmissionAction({ taskId, approve, note: note || REVIEW_PRESETS.approve[0] });
       if (!r.ok) return onSay("bad", r.error);
-      onSay("ok", approve ? "Approved — Spark credited." : "Rejected — the grower was notified with your note.");
+      onSay("ok", approve ? "Approved — Spark credited, reason sent." : "Rejected — the grower was notified with your note.");
+      setNote("");
       onRefresh();
     });
 
@@ -911,39 +996,67 @@ function Reviews({ data, onSay, onRefresh }: { data: AdminData; onSay: (t: "ok" 
 
   return (
     <div className="space-y-3">
-      <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Review note (optional, attached to the decision and shown to the grower)" className="w-full rounded-xl border border-line-strong bg-ink-1 px-4 py-3 text-sm outline-none placeholder:text-text-3 focus:border-accent/50" />
+      <div>
+        <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Review note — delivered to the grower with the decision" className="w-full rounded-xl border border-line-strong bg-ink-1 px-4 py-3 text-sm outline-none placeholder:text-text-3 focus:border-accent/50" />
+        <div className="mt-2 flex flex-wrap items-center gap-1.5">
+          <span className="text-[0.625rem] font-semibold uppercase tracking-[0.14em] text-text-3">Quick reasons:</span>
+          {(note
+            ? (REVIEW_PRESETS.reject)
+            : ([...REVIEW_PRESETS.approve, ...REVIEW_PRESETS.reject])
+          ).map((r) => (
+            <button key={r} type="button" onClick={() => setNote(r)} className="rounded-full border border-line px-2.5 py-1 text-[0.6875rem] text-text-2 transition-colors hover:border-accent/40 hover:text-text-1">
+              {r.length > 52 ? `${r.slice(0, 52)}…` : r}
+            </button>
+          ))}
+        </div>
+      </div>
       <AnimatePresence initial={false}>
         {data.submissions.map((s) => (
           <motion.div key={s.id} layout exit={{ opacity: 0, x: -16 }} className="rounded-2xl border border-line bg-ink-1/60 p-4">
-            <div className="flex flex-wrap items-center gap-3">
-              <div className="min-w-0 flex-1">
-                <p className="truncate text-sm font-semibold">
-                  {s.taskTitle} <span className="font-normal text-text-3">by @{s.username}</span>
-                </p>
-                <p className="text-xs text-text-3">
-                  {new Date(s.submittedAt).toLocaleString()}
-                  {s.aiVerdict && <span className="ml-1.5 rounded bg-warn/10 px-1.5 py-0.5 font-semibold text-warn">AI verdict on file</span>}
-                </p>
-              </div>
+            <div className="flex flex-wrap items-center gap-4">
+              {/* The proof photo IS the card (§3.1): visible inline, zoomable, zero round trips. */}
               {s.proofUrl && (
-                <a
-                  href={apiProofUrl(s.proofUrl)}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="rounded-lg border border-line bg-ink-2 px-3 py-1.5 text-xs font-semibold text-text-2 hover:text-text-1"
+                <button
+                  type="button"
+                  onClick={() => setZoom(apiProofUrl(s.proofUrl!))}
+                  className="relative size-24 shrink-0 overflow-hidden rounded-xl border border-line"
+                  aria-label="View the proof photo full size"
                 >
-                  Open proof
-                </a>
+                  <NextImage src={apiProofUrl(s.proofUrl)} alt={`Proof for ${s.taskTitle}`} fill unoptimized className="object-cover transition-transform duration-300 hover:scale-105" />
+                </button>
               )}
-              <button type="button" disabled={pending} onClick={() => review(s.id, true)} className="inline-flex items-center gap-1 rounded-xl bg-accent px-3.5 py-2 text-xs font-bold text-[var(--accent-ink)] hover:brightness-110 disabled:opacity-40">
-                <Check className="size-3.5" aria-hidden /> Approve
-              </button>
-              <button type="button" disabled={pending} onClick={() => review(s.id, false)} className="inline-flex items-center gap-1 rounded-xl border border-danger/40 bg-danger/10 px-3.5 py-2 text-xs font-bold text-danger hover:bg-danger/20 disabled:opacity-40">
-                <X className="size-3.5" aria-hidden /> Reject
-              </button>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-2">
+                  <Link href={`/u/${s.username}`} className="flex items-center gap-2 rounded-full py-0.5 pr-2 transition-colors hover:bg-white/[0.05]">
+                    <Avatar username={s.username} displayName={s.displayName} avatarUrl={s.avatarUrl} size="xs" />
+                    <span className="text-xs font-semibold text-text-1">{s.displayName}</span>
+                  </Link>
+                  <span className="text-xs text-text-3">submitted {new Date(s.submittedAt).toLocaleString()}</span>
+                </div>
+                <p className="mt-1 truncate text-sm font-semibold">{s.taskTitle}</p>
+                {s.aiVerdict && <p className="mt-0.5 inline-block rounded bg-warn/10 px-1.5 py-0.5 text-[0.625rem] font-semibold text-warn">AI verdict on file</p>}
+                {note && <p className="mt-1 text-[0.6875rem] text-text-3">Decision note: “{note}”</p>}
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                <button type="button" disabled={pending} onClick={() => review(s.id, true)} className="inline-flex items-center gap-1 rounded-xl bg-accent px-3.5 py-2 text-xs font-bold text-[var(--accent-ink)] hover:brightness-110 disabled:opacity-40">
+                  <Check className="size-3.5" aria-hidden /> Approve
+                </button>
+                <button type="button" disabled={pending} onClick={() => review(s.id, false)} className="inline-flex items-center gap-1 rounded-xl border border-danger/40 bg-danger/10 px-3.5 py-2 text-xs font-bold text-danger hover:bg-danger/20 disabled:opacity-40">
+                  <X className="size-3.5" aria-hidden /> Reject
+                </button>
+              </div>
             </div>
           </motion.div>
         ))}
+      </AnimatePresence>
+      <AnimatePresence>
+        {zoom && (
+          <motion.div className="fixed inset-0 z-[80] grid place-items-center bg-ink-0/95 p-6 backdrop-blur-sm" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={() => setZoom(null)} role="dialog" aria-modal="true" aria-label="Proof viewer">
+            <button onClick={() => setZoom(null)} className="absolute right-4 top-4 grid size-10 place-items-center rounded-full bg-white/5 hover:bg-white/10" aria-label="Close"><X className="size-5" /></button>
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src={zoom} alt="Proof photo" className="max-h-[86dvh] max-w-[92vw] rounded-2xl object-contain" />
+          </motion.div>
+        )}
       </AnimatePresence>
     </div>
   );
@@ -1736,34 +1849,94 @@ function TemplateFields({
 /* ── Audit ──────────────────────────────────────────────────────────────── */
 
 function Audit({ data }: { data: AdminData }) {
-  if (!data.audit?.length) return <Empty icon={History} title="No entries yet" body="Every staff action appends a row here with before and after snapshots." />;
+  const [rows, setRows] = useState<AuditRowFull[] | null>(null);
+  const [filter, setFilter] = useState("");
+  const [loading, setLoading] = useState(false);
+
+  const load = useCallback(async (f: string) => {
+    const r = await listAuditAction({ action: f || undefined, limit: 60 });
+    setRows(r.ok ? r.rows : []);
+    setLoading(false);
+  }, []);
+
+  // Every state write lands after the await inside `load`, never during the
+  // render pass that the effect belongs to.
+  useEffect(() => {
+    let alive = true;
+    void (async () => {
+      setLoading(true);
+      const r = await listAuditAction({ action: filter || undefined, limit: 60 });
+      if (!alive) return;
+      setRows(r.ok ? r.rows : []);
+      setLoading(false);
+    })();
+    return () => { alive = false; };
+  }, [filter]);
+
+  const filters = ["", "task.", "user.", "custom_task.", "spark.", "config.", "report_"];
+
   return (
-    <div className="overflow-hidden rounded-2xl border border-line">
-      <table className="w-full text-left text-xs">
-        <thead className="bg-ink-2/60 text-[0.5625rem] uppercase tracking-[0.14em] text-text-3">
-          <tr>
-            <th className="px-4 py-2.5 font-semibold">When</th>
-            <th className="px-4 py-2.5 font-semibold">Action</th>
-            <th className="px-4 py-2.5 font-semibold">Target</th>
-            <th className="px-4 py-2.5 font-semibold">By</th>
-          </tr>
-        </thead>
-        <tbody>
-          {(data.audit as AdminAuditRow[]).map((a) => (
-            <tr key={a.id} className="border-t border-line/70">
-              <td className="whitespace-nowrap px-4 py-2.5 text-text-3">{new Date(a.createdAt).toLocaleString()}</td>
-              <td className="px-4 py-2.5 font-medium text-text-1">{a.action}</td>
-              <td className="px-4 py-2.5 text-text-2">
-                {a.targetType ?? "—"}
-                {a.targetId && <span className="text-text-3"> · {a.targetId.slice(0, 10)}…</span>}
-              </td>
-              <td className="px-4 py-2.5 text-text-3">{a.adminId ? `${a.adminId.slice(0, 8)}…` : "system"}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter the audit log">
+        {filters.map((f) => (
+          <button
+            key={f || "all"}
+            type="button"
+            onClick={() => setFilter(f)}
+            className={cn("rounded-full border px-3 py-1.5 text-[0.6875rem] font-semibold transition-colors", filter === f ? "border-accent/60 bg-accent/10 text-accent" : "border-line text-text-3 hover:text-text-1")}
+          >
+            {f === "" ? "All" : f.replace(/[._]$/, "")}
+          </button>
+        ))}
+        {loading && <Loader2 className="size-3.5 animate-spin text-text-3" aria-hidden />}
+      </div>
+
+      {rows !== null && rows.length === 0 && !loading ? (
+        <Empty icon={History} title="No entries here" body="Every staff action appends a row with before and after snapshots. Nothing in this filter yet." />
+      ) : (
+        <div className="overflow-hidden rounded-2xl border border-line">
+          <table className="w-full text-left text-xs">
+            <thead className="bg-ink-2/60 text-[0.5625rem] uppercase tracking-[0.14em] text-text-3">
+              <tr>
+                <th className="px-4 py-2.5 font-semibold">When</th>
+                <th className="px-4 py-2.5 font-semibold">Action</th>
+                <th className="px-4 py-2.5 font-semibold">Target</th>
+                <th className="px-4 py-2.5 font-semibold">By</th>
+                <th className="px-4 py-2.5 font-semibold">After</th>
+              </tr>
+            </thead>
+            <tbody>
+              {(rows ?? (data.audit as AdminAuditRow[]).map((a) => ({ ...a, before: null, after: null }))).map((a) => (
+                <tr key={a.id} className="border-t border-line/70">
+                  <td className="whitespace-nowrap px-4 py-2.5 text-text-3">{new Date(a.createdAt).toLocaleString()}</td>
+                  <td className="px-4 py-2.5 font-medium text-text-1">{a.action}</td>
+                  <td className="px-4 py-2.5 text-text-2">
+                    {a.targetType ?? "—"}
+                    {a.targetId && <span className="text-text-3"> · {a.targetId.slice(0, 10)}…</span>}
+                  </td>
+                  <td className="px-4 py-2.5 text-text-3">{a.adminId ? `${a.adminId.slice(0, 8)}…` : "system"}</td>
+                  <td className="max-w-72 truncate px-4 py-2.5 text-text-3" title={safeJson(a.after)}>
+                    {safeJson(a.after)}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
     </div>
   );
+}
+
+type AuditRowFull = AdminAuditRow & { before?: unknown; after?: unknown };
+
+function safeJson(v: unknown): string {
+  if (v == null) return "—";
+  try {
+    return JSON.stringify(v).slice(0, 120);
+  } catch {
+    return "—";
+  }
 }
 
 /* ── Empty ──────────────────────────────────────────────────────────────── */
@@ -1776,6 +1949,349 @@ function Empty({ icon: Icon, title, body }: { icon: typeof Users; title: string;
       </span>
       <p className="mt-3 font-display text-lg font-semibold">{title}</p>
       <p className="mx-auto mt-1 max-w-sm text-sm text-text-3">{body}</p>
+    </div>
+  );
+}
+
+/* ── Proposals (custom tasks, §1.6) ────────────────────────────────────── */
+
+function Proposals({ onSay, onRefresh }: { onSay: (t: "ok" | "bad", s: string) => void; onRefresh: () => void }) {
+  const [rows, setRows] = useState<AdminProposal[] | null>(null);
+  const [note, setNote] = useState("");
+  const [pending, start] = useTransition();
+
+  const load = () => void listPendingProposalsAction().then((r) => setRows(r.ok ? r.proposals : []));
+  useEffect(load, []);
+
+  const decide = (id: string, approve: boolean) =>
+    start(async () => {
+      const r = await moderateProposalAction({ proposalId: id, approve, note: note || (approve ? REVIEW_PRESETS.approve[0] : REVIEW_PRESETS.proposal[0]) });
+      if (!r.ok) return onSay("bad", r.error);
+      onSay("ok", approve ? "Approved — it joined the shared pool." : "Declined — the author was told why.");
+      setNote("");
+      load();
+      onRefresh();
+    });
+
+  if (rows === null) {
+    return (
+      <div className="space-y-2">
+        {Array.from({ length: 3 }, (_, i) => <Skeleton key={i} className="h-24 rounded-2xl" />)}
+      </div>
+    );
+  }
+  if (rows.length === 0) return <Empty icon={Lightbulb} title="No proposals waiting" body="When members draft their own tasks, they queue here for a moderator." />;
+
+  return (
+    <div className="space-y-3">
+      <div>
+        <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Decision note — delivered to the author with the verdict" className="w-full rounded-xl border border-line-strong bg-ink-1 px-4 py-3 text-sm outline-none placeholder:text-text-3 focus:border-accent/50" />
+        <div className="mt-2 flex flex-wrap items-center gap-1.5">
+          <span className="text-[0.625rem] font-semibold uppercase tracking-[0.14em] text-text-3">Quick reasons:</span>
+          {REVIEW_PRESETS.proposal.map((r) => (
+            <button key={r} type="button" onClick={() => setNote(r)} className="rounded-full border border-line px-2.5 py-1 text-[0.6875rem] text-text-2 transition-colors hover:border-accent/40 hover:text-text-1">
+              {r.length > 52 ? `${r.slice(0, 52)}…` : r}
+            </button>
+          ))}
+        </div>
+      </div>
+      <AnimatePresence initial={false}>
+        {rows.map((p) => (
+          <motion.article key={p.id} layout exit={{ opacity: 0, x: -16 }} className="flex flex-wrap items-start gap-4 rounded-2xl border border-line bg-ink-1/60 p-4">
+            {p.imageUrl ? (
+              <div className="relative size-24 shrink-0 overflow-hidden rounded-xl border border-line">
+                <NextImage src={resolveMedia(p.imageUrl) ?? ""} alt="" fill unoptimized className="object-cover" />
+              </div>
+            ) : (
+              <span className="grid size-24 shrink-0 place-items-center rounded-xl border border-line bg-ink-2 text-text-3">
+                <Lightbulb className="size-8" aria-hidden />
+              </span>
+            )}
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-sm font-semibold">{p.title}</p>
+              <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-text-2">{p.description}</p>
+              <p className="mt-1.5 text-xs text-text-3">
+                by <Link href={`/u/${p.authorUsername}`} className="font-semibold text-text-2 hover:text-text-1">@{p.authorUsername}</Link>
+                {" · "}{p.category} · difficulty {p.difficulty} · +{formatSpark(p.basePoints)} spark · {p.proofType} proof
+              </p>
+            </div>
+            <div className="flex shrink-0 items-center gap-2 pt-1">
+              <button type="button" disabled={pending} onClick={() => decide(p.id, true)} className="inline-flex items-center gap-1 rounded-xl bg-accent px-3.5 py-2 text-xs font-bold text-[var(--accent-ink)] hover:brightness-110 disabled:opacity-40">
+                <Check className="size-3.5" aria-hidden /> Approve
+              </button>
+              <button type="button" disabled={pending} onClick={() => decide(p.id, false)} className="inline-flex items-center gap-1 rounded-xl border border-danger/40 bg-danger/10 px-3.5 py-2 text-xs font-bold text-danger hover:bg-danger/20 disabled:opacity-40">
+                <X className="size-3.5" aria-hidden /> Decline
+              </button>
+            </div>
+          </motion.article>
+        ))}
+      </AnimatePresence>
+    </div>
+  );
+}
+
+/* ── GIF packs ─────────────────────────────────────────────────────────── */
+
+/**
+ * The sticker library the message composer reads. One card per pack; add,
+ * edit or retire a pack, and manage its stickers inline. Everything routes
+ * through the audited RPCs in app/admin/actions.ts.
+ */
+function GifPacks({ say }: { say: (tone: "ok" | "bad", text: string) => void }) {
+  const [packs, setPacks] = useState<GifPack[] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [editing, setEditing] = useState<GifPack | "new" | null>(null);
+
+  const load = useCallback(async () => {
+    const r = await listGifPacksAction();
+    if (r.ok) setPacks(r.packs);
+    else { setPacks([]); say("bad", r.error); }
+  }, [say]);
+
+  // Load once on mount. The state update happens after the await inside
+  // `load`, never synchronously during the effect.
+  useEffect(() => {
+    let alive = true;
+    void listGifPacksAction().then((r) => {
+      if (!alive) return;
+      if (r.ok) setPacks(r.packs);
+      else { setPacks([]); say("bad", r.error); }
+    });
+    return () => { alive = false; };
+  }, [say]);
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <p className="max-w-xl text-xs leading-relaxed text-text-3">
+          Packs appear in the message composer in this order. Retiring a pack hides it from the picker but leaves stickers already sent in place.
+        </p>
+        <button
+          type="button"
+          onClick={() => setEditing("new")}
+          className="rounded-xl bg-accent px-3.5 py-2 text-xs font-bold text-accent-ink transition-opacity hover:opacity-90"
+        >
+          New pack
+        </button>
+      </div>
+
+      {packs === null ? (
+        <div className="grid gap-3 md:grid-cols-2">
+          {Array.from({ length: 2 }, (_, i) => <div key={i} className="h-40 animate-pulse rounded-2xl bg-ink-2/60" />)}
+        </div>
+      ) : packs.length === 0 ? (
+        <div className="rounded-2xl border border-line bg-ink-1/60 px-6 py-14 text-center">
+          <ImagePlay className="mx-auto size-7 text-text-3" aria-hidden />
+          <p className="mt-3 font-display text-lg font-semibold">No packs yet</p>
+          <p className="mx-auto mt-1 max-w-xs text-sm text-text-2">Create the first pack, then add stickers to it — GIF, WebP or PNG.</p>
+        </div>
+      ) : (
+        <div className="grid gap-3 md:grid-cols-2">
+          {packs.map((p) => (
+            <PackCard key={p.id} pack={p} say={say} onChanged={load} onEdit={() => setEditing(p)} />
+          ))}
+        </div>
+      )}
+
+      <AnimatePresence>
+        {editing && (
+          <PackEditor
+            key={editing === "new" ? "new" : editing.id}
+            pack={editing === "new" ? null : editing}
+            busy={busy}
+            onClose={() => setEditing(null)}
+            onSave={async (input) => {
+              setBusy(true);
+              const r = await saveGifPackAction(input);
+              setBusy(false);
+              if (!r.ok) { say("bad", r.error ?? "That didn't save."); return; }
+              say("ok", input.id ? "Pack updated." : "Pack created.");
+              setEditing(null);
+              await load();
+            }}
+          />
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}
+
+function PackCard({ pack, say, onChanged, onEdit }: { pack: GifPack; say: (tone: "ok" | "bad", text: string) => void; onChanged: () => Promise<void>; onEdit: () => void }) {
+  const [adding, setAdding] = useState(false);
+  const [label, setLabel] = useState("");
+  const [url, setUrl] = useState("");
+  const [tags, setTags] = useState("");
+  const [working, setWorking] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  async function upload(file: File) {
+    const fd = new FormData();
+    fd.set("file", file);
+    setWorking(true);
+    const r = await uploadGifAction(fd);
+    setWorking(false);
+    if (!r.ok) { say("bad", r.error); return; }
+    setUrl(r.url);
+    if (!label) setLabel(file.name.replace(/\.[a-z0-9]+$/i, "").slice(0, 40));
+  }
+
+  async function addSticker() {
+    if (!label.trim() || !url.trim()) { say("bad", "Give it a label and an image."); return; }
+    setWorking(true);
+    const r = await saveGifStickerAction({ id: null, pack: pack.id, label: label.trim(), url: url.trim(), tags, position: (pack.stickers.at(-1)?.position ?? 0) + 10 });
+    setWorking(false);
+    if (!r.ok) { say("bad", r.error ?? "That didn't save."); return; }
+    say("ok", "Sticker added.");
+    setLabel(""); setUrl(""); setTags(""); setAdding(false);
+    await onChanged();
+  }
+
+  async function removeSticker(id: string) {
+    setWorking(true);
+    const r = await deleteGifStickerAction(id);
+    setWorking(false);
+    if (!r.ok) { say("bad", r.error ?? "That didn't delete."); return; }
+    say("ok", "Sticker removed.");
+    await onChanged();
+  }
+
+  return (
+    <section className="rounded-2xl border border-line bg-ink-1/60 p-4">
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <p className="truncate text-sm font-semibold">{pack.name}</p>
+          <p className="truncate text-[0.6875rem] text-text-3">
+            /{pack.slug} · {pack.stickers.length} sticker{pack.stickers.length === 1 ? "" : "s"}
+            {pack.description ? ` · ${pack.description}` : ""}
+          </p>
+        </div>
+        <button type="button" onClick={onEdit} className="shrink-0 rounded-lg border border-line px-2.5 py-1 text-[0.6875rem] font-semibold text-text-2 hover:text-text-1">
+          Edit
+        </button>
+      </div>
+
+      <div className="mt-3 flex flex-wrap gap-1.5">
+        {pack.stickers.map((s) => (
+          <span key={s.id} className="group relative">
+            {/* eslint-disable-next-line @next/next/no-img-element -- admin-only thumbnail; arbitrary remote URLs */}
+            <img src={s.url} alt={s.label} className="size-14 rounded-lg border border-line object-cover" />
+            <button
+              type="button"
+              onClick={() => void removeSticker(s.id)}
+              disabled={working}
+              aria-label={`Remove ${s.label}`}
+              className="absolute -right-1 -top-1 grid size-5 place-items-center rounded-full border border-line bg-ink-3 text-text-2 opacity-0 transition-opacity hover:text-danger group-hover:opacity-100 focus-visible:opacity-100"
+            >
+              <X className="size-3" aria-hidden />
+            </button>
+          </span>
+        ))}
+        <button
+          type="button"
+          onClick={() => setAdding((v) => !v)}
+          className="grid size-14 place-items-center rounded-lg border border-dashed border-line-strong text-text-3 transition-colors hover:border-accent/50 hover:text-accent"
+          aria-label="Add a sticker"
+        >
+          <Plus className="size-4" aria-hidden />
+        </button>
+      </div>
+
+      {adding && (
+        <div className="mt-3 space-y-2 rounded-xl border border-line bg-ink-2/60 p-3">
+          <div className="flex gap-2">
+            <input
+              value={label}
+              onChange={(e) => setLabel(e.target.value)}
+              placeholder="Label"
+              className="min-w-0 flex-1 rounded-lg border border-line bg-ink-1 px-2.5 py-1.5 text-xs outline-none focus:border-accent/50"
+            />
+            <input
+              value={tags}
+              onChange={(e) => setTags(e.target.value)}
+              placeholder="tags"
+              className="w-28 rounded-lg border border-line bg-ink-1 px-2.5 py-1.5 text-xs outline-none focus:border-accent/50"
+            />
+          </div>
+          <input
+            value={url}
+            onChange={(e) => setUrl(e.target.value)}
+            placeholder="https://… or upload"
+            className="w-full rounded-lg border border-line bg-ink-1 px-2.5 py-1.5 text-xs outline-none focus:border-accent/50"
+          />
+          <div className="flex items-center justify-between gap-2">
+            <input
+              ref={fileRef}
+              type="file"
+              accept="image/gif,image/webp,image/png,image/jpeg"
+              className="hidden"
+              onChange={(e) => { const f = e.target.files?.[0]; if (f) void upload(f); e.target.value = ""; }}
+            />
+            <button type="button" onClick={() => fileRef.current?.click()} disabled={working} className="rounded-lg border border-line px-2.5 py-1.5 text-[0.6875rem] font-semibold text-text-2 hover:text-text-1 disabled:opacity-50">
+              {working ? "Uploading…" : "Upload file"}
+            </button>
+            <button type="button" onClick={() => void addSticker()} disabled={working} className="rounded-lg bg-accent px-3 py-1.5 text-[0.6875rem] font-bold text-accent-ink disabled:opacity-50">
+              Add
+            </button>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function PackEditor({ pack, busy, onClose, onSave }: {
+  pack: GifPack | null;
+  busy: boolean;
+  onClose: () => void;
+  onSave: (input: { id: string | null; slug: string; name: string; description: string | null; position: number; active: boolean }) => Promise<void>;
+}) {
+  const [name, setName] = useState(pack?.name ?? "");
+  const [slug, setSlug] = useState(pack?.slug ?? "");
+  const [description, setDescription] = useState(pack?.description ?? "");
+  const [position, setPosition] = useState(pack?.position ?? 100);
+  const [active, setActive] = useState(true);
+
+  return (
+    <div className="fixed inset-0 z-[80] grid place-items-center p-4" role="dialog" aria-modal="true" aria-labelledby="pack-editor-title">
+      <button type="button" className="absolute inset-0 bg-black/70 backdrop-blur-sm" onClick={onClose} aria-label="Close" />
+      <motion.div initial={{ opacity: 0, y: 12, scale: 0.98 }} animate={{ opacity: 1, y: 0, scale: 1 }} className="panel relative w-full max-w-md rounded-3xl p-5">
+        <h2 id="pack-editor-title" className="font-display text-lg font-semibold">{pack ? "Edit pack" : "New pack"}</h2>
+        <div className="mt-4 space-y-3">
+          <label className="block">
+            <span className="text-[0.6875rem] font-semibold uppercase tracking-wider text-text-3">Name</span>
+            <input value={name} onChange={(e) => { setName(e.target.value); if (!pack) setSlug(e.target.value.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40)); }} className="mt-1 w-full rounded-lg border border-line bg-ink-1 px-3 py-2 text-sm outline-none focus:border-accent/50" />
+          </label>
+          <label className="block">
+            <span className="text-[0.6875rem] font-semibold uppercase tracking-wider text-text-3">Slug</span>
+            <input value={slug} onChange={(e) => setSlug(e.target.value)} className="mt-1 w-full rounded-lg border border-line bg-ink-1 px-3 py-2 font-mono text-sm outline-none focus:border-accent/50" />
+          </label>
+          <label className="block">
+            <span className="text-[0.6875rem] font-semibold uppercase tracking-wider text-text-3">Description</span>
+            <input value={description} onChange={(e) => setDescription(e.target.value)} className="mt-1 w-full rounded-lg border border-line bg-ink-1 px-3 py-2 text-sm outline-none focus:border-accent/50" />
+          </label>
+          <div className="flex gap-3">
+            <label className="block flex-1">
+              <span className="text-[0.6875rem] font-semibold uppercase tracking-wider text-text-3">Order</span>
+              <input type="number" value={position} onChange={(e) => setPosition(Number(e.target.value))} className="mt-1 w-full rounded-lg border border-line bg-ink-1 px-3 py-2 text-sm outline-none focus:border-accent/50" />
+            </label>
+            <label className="flex items-end gap-2 pb-2">
+              <input type="checkbox" checked={active} onChange={(e) => setActive(e.target.checked)} className="size-4 accent-[var(--accent)]" />
+              <span className="text-xs text-text-2">Live</span>
+            </label>
+          </div>
+        </div>
+        <div className="mt-5 flex justify-end gap-2">
+          <button type="button" onClick={onClose} className="rounded-xl border border-line px-3.5 py-2 text-xs font-semibold text-text-2 hover:text-text-1">Cancel</button>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void onSave({ id: pack?.id ?? null, slug, name, description: description || null, position, active })}
+            className="rounded-xl bg-accent px-3.5 py-2 text-xs font-bold text-accent-ink disabled:opacity-50"
+          >
+            {busy ? "Saving…" : "Save pack"}
+          </button>
+        </div>
+      </motion.div>
     </div>
   );
 }

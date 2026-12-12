@@ -52,47 +52,73 @@ export function useAutoplay() {
   const stopRef = useRef(false);
   const runningRef = useRef(false);
   const aliveRef = useRef(true);
+  /** Bumped on every start/stop/reset so a stale in-flight step cannot write. */
+  const runRef = useRef(0);
+  /** The between-rounds timer, cleared on stop so no ghost round fires. */
+  const timerRef = useRef(0);
+  /** Resolves the race-timer the moment a run is stopped, so the loop ends. */
+  const wakeRef = useRef<(() => void) | null>(null);
+
+  /** Ends the current run's pause at once (a cleared timeout would hang the loop). */
+  const wake = useCallback(() => {
+    window.clearTimeout(timerRef.current);
+    wakeRef.current?.();
+    wakeRef.current = null;
+  }, []);
 
   useEffect(() => {
     aliveRef.current = true;
     return () => {
       aliveRef.current = false;
       stopRef.current = true;
+      wake();
     };
-  }, []);
+  }, [wake]);
 
   const stop = useCallback((reason: string | null = "Stopped") => {
     stopRef.current = true;
     runningRef.current = false;
+    runRef.current += 1;
+    wake();
     setState((s) => (s.running ? { ...s, running: false, stopped: reason } : s));
-  }, []);
+  }, [wake]);
 
   const reset = useCallback(() => {
     runningRef.current = false;
     stopRef.current = true;
+    runRef.current += 1;
+    wake();
     setState(IDLE);
-  }, []);
+  }, [wake]);
 
   const start = useCallback(
     async (plan: AutoplayPlan, step: (stake: number) => Promise<StepResult | null>) => {
       if (runningRef.current) return;
       runningRef.current = true;
       stopRef.current = false;
+      wake();
+      const runId = ++runRef.current;
+      /** A step that belongs to a run the user has since stopped or replaced. */
+      const stale = () => !aliveRef.current || stopRef.current || runRef.current !== runId;
 
       const config = normaliseConfig(plan.strategy);
       const cap = Math.max(MIN_STAKE, Math.min(plan.cap > 0 ? plan.cap : plan.base, plan.base * Math.pow(config.factor || 2, 12)));
-      let run: StrategyRun = startRun(config, Math.max(MIN_STAKE, plan.base));
+      // The anchor is clamped into the table cap too: a stake typed above the
+      // tier ceiling must not make the very first round get refused.
+      let run: StrategyRun = startRun(config, Math.max(MIN_STAKE, Math.min(plan.base, cap)));
       const total = Math.max(1, Math.min(500, Math.floor(plan.rounds) || 1));
       let net = 0;
       setState({ running: true, total, left: total, net: 0, stake: run.stake, stopped: null });
 
       const finish = (reason: string, s?: Partial<AutoState>) => {
+        if (stale()) return;
+        runRef.current += 1;
         if (aliveRef.current) setState((p) => ({ ...p, running: false, stopped: reason, ...s }));
         runningRef.current = false;
       };
 
       for (let i = 0; i < total; i++) {
-        if (stopRef.current || !aliveRef.current) return;
+        if (stale()) return;
         const stake = run.stake;
         if (stake > cap + 0.5) {
           finish(`Stopped — the next stake (${Math.round(stake)}) is over the table cap`);
@@ -105,7 +131,9 @@ export function useAutoplay() {
         } catch {
           res = null;
         }
-        if (!aliveRef.current) return;
+        // The user stopped (or restarted) while that round was in flight: keep
+        // their state, never re-arm `running` or wipe the stop reason.
+        if (stale()) return;
         if (!res) {
           finish("Stopped — the table refused the bet");
           return;
@@ -113,9 +141,12 @@ export function useAutoplay() {
 
         const delta = res.payout - res.stake;
         net += delta;
-        run = nextStake(config, run, delta > 0 ? "win" : "loss", cap);
+        // A break-even round is a push, not a loss: doubling after a wash
+        // would climb a Martingale ladder the run never actually fell down.
+        const outcome = delta > 0 ? "win" : delta < 0 ? "loss" : "push";
+        run = nextStake(config, run, outcome, cap);
         const left = total - i - 1;
-        if (aliveRef.current) setState({ running: left > 0, total, left, net, stake: run.stake, stopped: null });
+        setState({ running: left > 0, total, left, net, stake: run.stake, stopped: null });
 
         if (plan.stopProfit != null && net >= plan.stopProfit) {
           finish(`Profit target hit (+${Math.round(net)})`);
@@ -129,8 +160,18 @@ export function useAutoplay() {
           finish("All bets placed");
           return;
         }
-        // A beat between rounds so the UI can paint.
-        await new Promise((r) => window.setTimeout(r, 140));
+        // A beat between rounds so the UI can paint. Stop wakes this at once.
+        await new Promise<void>((resolve) => {
+          let done = false;
+          const settle = () => {
+            if (done) return;
+            done = true;
+            wakeRef.current = null;
+            resolve();
+          };
+          wakeRef.current = settle;
+          timerRef.current = window.setTimeout(settle, 140);
+        });
       }
       runningRef.current = false;
     },

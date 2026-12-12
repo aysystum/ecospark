@@ -69,6 +69,13 @@ interface GNewsPayload {
 /* ── Module-level state: one process, one wire ──────────────────────────── */
 
 const cache = new Map<string, { at: number; data: NewsResponse }>();
+/**
+ * The last successful pull per topic, kept far longer than the live TTL. The
+ * free GNews tier refuses bursts with a 429, and an empty front page is a
+ * worse answer than a two-hour-old headline — so a degradation serves this.
+ */
+const lastGood = new Map<string, { at: number; data: NewsResponse }>();
+const LAST_GOOD_TTL_MS = 24 * 36e5;
 const inflight = new Map<string, Promise<NewsResponse>>();
 const failures = new Map<string, { at: number; message: string }>();
 /** Rotation cursor into ECO_TOPICS; advanced once per "All" cache miss. */
@@ -165,6 +172,7 @@ function memo(key: string, promise: Promise<NewsResponse>): Promise<NewsResponse
   return promise
     .then((data) => {
       cache.set(key, { at: Date.now(), data });
+      if (data.articles.length > 0) lastGood.set(key, { at: Date.now(), data });
       return data;
     })
     .finally(() => inflight.delete(key));
@@ -173,7 +181,22 @@ function memo(key: string, promise: Promise<NewsResponse>): Promise<NewsResponse
 async function buildAll(): Promise<NewsResponse> {
   const beats = Array.from({ length: TOPICS_PER_BATCH }, (_, i) => ECO_TOPICS[(nextBeat + i) % ECO_TOPICS.length]);
   nextBeat = (nextBeat + TOPICS_PER_BATCH) % ECO_TOPICS.length;
-  const batches = await Promise.all(beats.map((t) => fetchTopic(t.id, t.query)));
+
+  // The free GNews tier meters *concurrent* calls, so fanning three beats out
+  // in parallel reliably trips a 429 and leaves "All" empty while every single
+  // topic works. Pull them one at a time and let a failing beat drop out
+  // rather than sinking the whole page.
+  const batches: NewsArticle[][] = [];
+  for (const t of beats) {
+    try {
+      batches.push(await fetchTopic(t.id, t.query));
+    } catch (err) {
+      // A single beat refusing is not a page failure.
+      const detail = err instanceof Error ? err.message : String(err);
+      console.warn("[news] beat skipped", t.id, detail);
+    }
+  }
+  if (batches.length === 0) throw new Error("all beats unavailable");
   return { articles: mergeDeduped(batches), topic: "all" };
 }
 
@@ -209,6 +232,12 @@ export async function GET(request: Request) {
   // A recent refusal with nothing cached: answer immediately, quietly.
   const failed = failures.get(raw);
   if (failed && Date.now() - failed.at < FAILURE_COOLDOWN_MS && !readCache(raw)) {
+    const kept = lastGood.get(raw);
+    if (kept && Date.now() - kept.at < LAST_GOOD_TTL_MS && kept.data.articles.length > 0) {
+      return Response.json({ ...kept.data, stale: true, degraded: true, message: failed.message } satisfies NewsResponse, {
+        headers: { "Cache-Control": "no-store" },
+      });
+    }
     return Response.json({ articles: [], topic: raw, degraded: true, message: failed.message } satisfies NewsResponse, {
       headers: { "Cache-Control": "no-store" },
     });
@@ -227,7 +256,8 @@ export async function GET(request: Request) {
     failures.set(raw, { at: Date.now(), message });
 
     // Serve the last good pull rather than an empty card while upstream heals.
-    const stale = cache.get(raw)?.data;
+    const kept = lastGood.get(raw);
+    const stale = kept && Date.now() - kept.at < LAST_GOOD_TTL_MS ? kept.data : cache.get(raw)?.data;
     if (stale && stale.articles.length > 0) {
       return Response.json({ ...stale, stale: true } satisfies NewsResponse, {
         headers: { "Cache-Control": "no-store" },

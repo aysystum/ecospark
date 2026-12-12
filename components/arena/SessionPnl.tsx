@@ -15,7 +15,9 @@ import { useSessionStore } from "./sessionStore";
  * the same curve at size with the session's stake total. Casino entries come
  * from the Arena store's settled bets (the server's own numbers); trading
  * entries are recorded by the desks when they commit margin and realise a
- * close. It sits bottom-right so it never covers the order ticket.
+ * close. It sits above the agent launcher on the right: the two used to share
+ * the same corner and the launcher sat on top of this pill, while bottom-left
+ * belongs to the rail's collapse handle.
  */
 export function SessionPnl() {
   const bets = useArenaStore((s) => s.bets);
@@ -44,7 +46,7 @@ export function SessionPnl() {
   const values = series.points.map((p) => p.net);
 
   return (
-    <div className="pointer-events-none fixed bottom-4 right-3 z-40 flex justify-end md:bottom-6 md:right-6">
+    <div className="pointer-events-none fixed bottom-24 right-3 z-30 flex justify-end md:bottom-28 md:right-6">
       <AnimatePresence initial={false} mode="wait">
         {open ? (
           <motion.aside

@@ -5,6 +5,7 @@ import { motion, useReducedMotion } from "motion/react";
 import { BellOff, Check, MessageCircleOff, MessagesSquare, Pin, Plus, Search, Users, X } from "lucide-react";
 import { cn } from "@/lib/cn";
 import type { ConversationSummary } from "@/lib/data/messages";
+import { previewText } from "@/lib/messages/attachments";
 import { searchPeopleAction, startConversationAction, type PersonResult } from "@/app/(app)/messages/actions";
 import { formatTime } from "./MessageBubble";
 
@@ -193,7 +194,7 @@ function RailRow({
               {conversation.isRequest
                 ? "wants to message you"
                 : conversation.lastMessage
-                  ? `${conversation.lastMessage.mine ? "You: " : ""}${conversation.lastMessage.body ?? "Message deleted"}`
+                  ? `${conversation.lastMessage.mine ? "You: " : ""}${previewText(conversation.lastMessage.body, conversation.lastMessage.attachmentType, false)}`
                   : "Say hello"}
             </span>
             {unread && <span aria-label={`${conversation.unread} unread`} className="size-2 shrink-0 rounded-full bg-accent" />}
@@ -233,7 +234,7 @@ function RequestRow({
         <span className="min-w-0 flex-1">
           <span className="block truncate text-sm font-semibold text-text-1">{conversation.title}</span>
           <span className="block truncate text-xs text-text-3">
-            {conversation.lastMessage ? (conversation.lastMessage.body ?? "Message deleted") : "wants to message you"}
+            {conversation.lastMessage ? previewText(conversation.lastMessage.body, conversation.lastMessage.attachmentType, false) : "wants to message you"}
           </span>
         </span>
       </button>

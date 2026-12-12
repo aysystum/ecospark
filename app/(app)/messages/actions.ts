@@ -1,11 +1,14 @@
 "use server";
 
+import { randomUUID } from "node:crypto";
 import { revalidatePath } from "next/cache";
+import sharp from "sharp";
 import { z } from "zod";
 import { rateLimit } from "@/lib/auth/guards";
 import { DEMO_VIEWER } from "@/lib/demo/fixtures";
 import { isDemoMode } from "@/lib/env";
-import { demoThreadFor, type ChatMessage, type ThreadMember } from "@/lib/data/messages";
+import { demoThreadFor, type ChatMessage, type MessageAttachment, type ThreadMember } from "@/lib/data/messages";
+import { ATTACHMENT_LIMITS, classifyAttachment, tooLargeMessage, type AttachmentType } from "@/lib/messages/attachments";
 import { DEMO_KNOWN_USERNAMES, demoOtherProfile } from "@/lib/settings/demo-data";
 import { readDemoAccount } from "@/lib/settings/demo-store";
 import { friendlyError } from "@/lib/settings/errors";
@@ -70,11 +73,28 @@ interface MessageJsonRow {
   conversation_id: string;
   sender: { id: string; username: string; display_name: string | null; avatar_url: string | null } | null;
   body: string | null;
+  attachment_url?: string | null;
+  attachment_type?: string | null;
+  attachment_name?: string | null;
+  attachment_size?: number | null;
   created_at: string;
   edited_at: string | null;
   deleted_at: string | null;
   reactions: Record<string, string[]> | null;
-  reply_to: { id: string; sender_name: string | null; body: string | null; deleted: boolean | null } | null;
+  reply_to: { id: string; sender_name: string | null; body: string | null; attachment_type?: string | null; deleted: boolean | null } | null;
+}
+
+/** The four types the composer can send; anything else is dropped defensively. */
+function mapAttachment(m: MessageJsonRow): MessageAttachment | null {
+  if (!m.attachment_url) return null;
+  const type = (["image", "video", "file", "gif"] as const).find((t) => t === m.attachment_type);
+  if (!type) return null;
+  return {
+    url: String(m.attachment_url),
+    type,
+    name: m.attachment_name ?? null,
+    size: typeof m.attachment_size === "number" ? m.attachment_size : null,
+  };
 }
 
 function mapMessageJson(m: MessageJsonRow | null, meId: string): ChatMessage | null {
@@ -87,6 +107,7 @@ function mapMessageJson(m: MessageJsonRow | null, meId: string): ChatMessage | n
     senderName: m.sender?.display_name || m.sender?.username || "Someone",
     senderUsername: m.sender?.username ?? null,
     body: deleted ? null : (m.body ?? null),
+    attachment: deleted ? null : mapAttachment(m),
     createdAt: String(m.created_at),
     editedAt: m.edited_at ? String(m.edited_at) : null,
     deleted,
@@ -96,6 +117,7 @@ function mapMessageJson(m: MessageJsonRow | null, meId: string): ChatMessage | n
           id: String(m.reply_to.id),
           senderName: m.reply_to.sender_name ?? "Someone",
           body: m.reply_to.deleted ? null : (m.reply_to.body ?? null),
+          attachmentType: m.reply_to.deleted ? null : (m.reply_to.attachment_type as AttachmentType | null),
           deleted: Boolean(m.reply_to.deleted),
         }
       : null,
@@ -155,10 +177,37 @@ export async function startConversationAction(usernameOrId: string): Promise<Sta
 
 export type SendResult = { ok: true; message: ChatMessage } | { ok: false; error: string; blocked?: boolean };
 
-export async function sendMessageAction(conversationId: string, body: string, replyTo?: string | null): Promise<SendResult> {
+/** What the composer hands over for a file it already uploaded. */
+export interface AttachmentInput {
+  url: string;
+  type: AttachmentType;
+  name: string | null;
+  size: number | null;
+}
+
+const attachmentSchema = z.object({
+  url: z.string().trim().min(1).max(500),
+  type: z.enum(["image", "video", "file", "gif"]),
+  name: z.string().trim().max(160).nullable().optional(),
+  size: z.number().int().min(0).max(25 * 1024 * 1024).nullable().optional(),
+});
+
+export async function sendMessageAction(
+  conversationId: string,
+  body: string,
+  replyTo?: string | null,
+  attachment?: AttachmentInput | null,
+): Promise<SendResult> {
+  // Attachments may be sent alone; the body is then optional.
+  const bodyField = attachment ? z.string().trim().max(4000) : bodySchema;
   const parsed = z
-    .object({ conversationId: uuidSchema, body: bodySchema, replyTo: uuidSchema.nullable().optional() })
-    .safeParse({ conversationId, body, replyTo });
+    .object({
+      conversationId: uuidSchema,
+      body: bodyField,
+      replyTo: uuidSchema.nullable().optional(),
+      attachment: attachmentSchema.nullable().optional(),
+    })
+    .safeParse({ conversationId, body, replyTo, attachment: attachment ?? null });
   if (!parsed.success) {
     const tooLong = parsed.error.issues.some((i) => i.message.includes("4000") || /too_long/i.test(String(i.code)));
     return { ok: false, error: tooLong ? "Messages are limited to 4,000 characters." : "Write something first." };
@@ -170,10 +219,15 @@ export async function sendMessageAction(conversationId: string, body: string, re
   if (!ctx) return { ok: false, error: messageError("not_authenticated") };
   if (!rateLimit(`msg-send:${ctx.id}`, 40, 60_000).ok) return { ok: false, error: messageError("rate_limited") };
 
+  const att = parsed.data.attachment ?? null;
   const { data, error } = await ctx.supabase.rpc("send_message", {
     p_conversation: parsed.data.conversationId,
     p_body: parsed.data.body,
     p_reply_to: parsed.data.replyTo ?? null,
+    p_attachment_url: att?.url ?? null,
+    p_attachment_type: att?.type ?? null,
+    p_attachment_name: att?.name ?? null,
+    p_attachment_size: att?.size ?? null,
   });
   if (error) return { ok: false, error: messageError(error.message), blocked: /blocked|request_pending/.test(error.message) };
   const message = mapMessageJson((data ?? null) as MessageJsonRow | null, ctx.id);
@@ -262,6 +316,144 @@ export async function markReadAction(conversationId: string): Promise<SimpleResu
   if (error) return { ok: false, error: messageError(error.message) };
   return { ok: true };
 }
+
+/* ── Attachments ─────────────────────────────────────────────────────────── */
+
+export type UploadAttachmentResult = { ok: true; attachment: AttachmentInput } | { ok: false; error: string };
+
+/**
+ * One attachment per message. Images are re-encoded to a downscaled JPEG with
+ * sharp (EXIF/GPS stripped, exactly like the community uploader) and land in
+ * the caller's own attachments/<uid>/ folder of the public media bucket.
+ * Videos and documents are stored as-is — they are already bounded by the
+ * composer cap, and re-encoding video server-side is out of scope here.
+ */
+export async function uploadMessageAttachmentAction(form: FormData): Promise<UploadAttachmentResult> {
+  const file = form.get("file");
+  if (!(file instanceof File) || file.size === 0) return { ok: false, error: "Choose a file first." };
+
+  const kind = classifyAttachment(file);
+  if (!kind) return { ok: false, error: "That file type isn't supported. Try an image, a short video, a PDF or a document." };
+  if (file.size > ATTACHMENT_LIMITS[kind]) return { ok: false, error: tooLargeMessage(kind) };
+
+  if (isDemoMode) return { ok: false, error: "Attachments land when a backend is connected." };
+
+  const ctx = await requireAuth();
+  if (!ctx) return { ok: false, error: messageError("not_authenticated") };
+  if (!rateLimit(`msg-attach:${ctx.id}`, 30, 10 * 60_000).ok) return { ok: false, error: "A few too many uploads — give it a minute." };
+
+  const folder = `attachments/${ctx.id}`;
+  const id = `${Date.now()}-${randomUUID().slice(0, 8)}`;
+  const name = file.name.slice(0, 160) || "Attachment";
+
+  if (kind === "image") {
+    let jpeg: Buffer;
+    try {
+      // Long edge 1600 keeps a chat image crisp on a retina phone without
+      // shipping a camera original; the re-encode drops every metadata block.
+      jpeg = await sharp(Buffer.from(await file.arrayBuffer()))
+        .rotate()
+        .resize(1600, 1600, { fit: "inside", withoutEnlargement: true })
+        .jpeg({ quality: 84, mozjpeg: true })
+        .toBuffer();
+    } catch {
+      return { ok: false, error: "We couldn't read that image. Try a JPEG, PNG or WebP." };
+    }
+    const path = `${folder}/${id}.jpg`;
+    const { error } = await ctx.supabase.storage.from("media").upload(path, jpeg, { contentType: "image/jpeg", upsert: false });
+    if (error) return { ok: false, error: "The upload failed — try again in a moment." };
+    return { ok: true, attachment: { url: path, type: "image", name, size: jpeg.byteLength } };
+  }
+
+  const ext = file.name.split(".").pop()?.toLowerCase().replace(/[^a-z0-9]/g, "") || "bin";
+  const contentType = file.type || (kind === "video" ? "video/mp4" : "application/octet-stream");
+  const path = `${folder}/${id}.${ext.slice(0, 8)}`;
+  const { error } = await ctx.supabase.storage.from("media").upload(path, Buffer.from(await file.arrayBuffer()), {
+    contentType,
+    upsert: false,
+  });
+  if (error) return { ok: false, error: "The upload failed — try again in a moment." };
+  return { ok: true, attachment: { url: path, type: kind, name, size: file.size } };
+}
+
+/* ── GIFs ────────────────────────────────────────────────────────────────── */
+
+export interface GifSticker {
+  id: string;
+  label: string;
+  url: string;
+  tags: string;
+}
+export interface GifPack {
+  id: string;
+  slug: string;
+  name: string;
+  description: string | null;
+  stickers: GifSticker[];
+}
+
+export type GifCatalogResult = { ok: true; packs: GifPack[] } | { ok: false; error: string };
+
+/**
+ * The composer's sticker picker. Reads the admin-curated packs straight from
+ * gif_catalog() rather than round-tripping through /api/gifs, so the picker
+ * opens with the same latency as any other action and the RPC's own ordering
+ * (position, name) is preserved. Demo mode answers with the bundled starter
+ * pack under /gifs/, matching the API route's fallback.
+ */
+export async function listGifPacksAction(): Promise<GifCatalogResult> {
+  if (isDemoMode) return { ok: true, packs: DEMO_GIF_PACKS };
+
+  const ctx = await requireAuth();
+  if (!ctx) return { ok: false, error: messageError("not_authenticated") };
+  const { data, error } = await ctx.supabase.rpc("gif_catalog");
+  if (error) return { ok: false, error: "The sticker library didn't load. Try again in a moment." };
+  const packs = ((data ?? []) as Record<string, unknown>[]).map((p) => ({
+    id: String(p.id),
+    slug: String(p.slug ?? ""),
+    name: String(p.name ?? "Stickers"),
+    description: (p.description as string | null) ?? null,
+    stickers: ((p.stickers ?? []) as Record<string, unknown>[]).map((s) => ({
+      id: String(s.id),
+      label: String(s.label ?? ""),
+      url: String(s.url ?? ""),
+      tags: String(s.tags ?? ""),
+    })),
+  }));
+  return { ok: true, packs: packs.filter((p) => p.stickers.length > 0) };
+}
+
+/**
+ * The starter pack the seeded catalog carries, so a demo session's picker
+ * shows the same ten reactions a live one does. Files live in public/gifs.
+ */
+const DEMO_GIF_STICKERS: [string, string][] = [
+  ["sprout", "Sprout"],
+  ["leaf", "Leaf"],
+  ["globe", "Globe"],
+  ["spark", "Spark"],
+  ["drop", "Water drop"],
+  ["recycle", "Recycle"],
+  ["fire", "On fire"],
+  ["clap", "Applause"],
+  ["heart", "Love"],
+  ["power", "Power"],
+];
+
+const DEMO_GIF_PACKS: GifPack[] = [
+  {
+    id: "demo-essentials",
+    slug: "ecospark-essentials",
+    name: "EcoSpark Essentials",
+    description: "The starter reactions every member can send.",
+    stickers: DEMO_GIF_STICKERS.map(([id, label]) => ({
+      id: `demo-${id}`,
+      label,
+      url: `/gifs/${id}.svg`,
+      tags: `${id} ${label.toLowerCase()}`,
+    })),
+  },
+];
 
 /* ── Reads for the client ─────────────────────────────────────────────────── */
 

@@ -15,10 +15,12 @@ import { getServerSupabase } from "@/lib/supabase/server";
  * are the database's job. The actions only relay refusals in plain language.
  */
 
+const mediaItem = z.object({ type: z.literal("image"), path: z.string().regex(/^posts\/[0-9a-f-]{36}\/[A-Za-z0-9._-]+$/), w: z.number().int().positive().optional(), h: z.number().int().positive().optional() });
 const postSchema = z.object({
   body: z.string().max(2000).nullable(),
   visibility: z.enum(["public", "followers", "private"]),
   taskId: z.string().uuid().nullable().optional(),
+  media: z.array(mediaItem).max(5).optional().default([]),
 });
 
 export type PostResult = { ok: true; postId: string } | { ok: false; error: string };
@@ -31,14 +33,14 @@ const RPC_ERRORS: Record<string, string> = {
   proof_already_shared: "You've already shared that task.",
   rate_limited: "You're posting quickly — the tier limit is an hour apart. It resets shortly.",
   duplicate_post: "You just posted those exact words.",
-  post_empty: "Write something, or attach a verified task.",
+  post_empty: "Write something, attach a photo, or share a verified task.",
 };
 
 export async function createPostAction(input: unknown): Promise<PostResult> {
   const parsed = postSchema.safeParse(input);
   if (!parsed.success) return { ok: false, error: "That post couldn't be shaped for the feed." };
-  const { body, visibility, taskId } = parsed.data;
-  if (!body?.trim() && !taskId) return { ok: false, error: "Write something, or attach a verified task." };
+  const { body, visibility, taskId, media } = parsed.data;
+  if (!body?.trim() && !taskId && media.length === 0) return { ok: false, error: "Write something, attach a photo, or share a verified task." };
 
   if (isDemoMode) {
     await new Promise((r) => setTimeout(r, 350)); // the beat of a real write
@@ -51,7 +53,7 @@ export async function createPostAction(input: unknown): Promise<PostResult> {
   if (!supabase || !auth.user) return { ok: false, error: friendlyError("not_authenticated") };
   if (!rateLimit(`post:${auth.user.id}`, 12, 60_000).ok) return { ok: false, error: friendlyError("rate_limited") };
 
-  const { data, error } = await supabase.rpc("create_post", { p_body: body?.trim() || null, p_visibility: visibility, p_task: taskId ?? null });
+  const { data, error } = await supabase.rpc("create_post", { p_body: body?.trim() || null, p_visibility: visibility, p_task: taskId ?? null, p_media: JSON.stringify(media.map((m) => ({ type: "image", url: m.path, w: m.w, h: m.h }))) });
   if (error) {
     const sqlErr = (error as { message?: string }).message ?? "";
     const known = Object.keys(RPC_ERRORS).find((k) => sqlErr.includes(k));

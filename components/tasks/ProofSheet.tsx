@@ -76,11 +76,17 @@ export function ProofSheet({
   useEffect(() => () => void (preview && URL.revokeObjectURL(preview)), [preview]);
 
   const elapsed = timerStart ? Math.floor((now - timerStart) / 1000) : 0;
+  // Photo proofs are mandatory on every completion (§1.1): self-declared
+  // tasks ask for a declaration AND the evidence, timer/quiz attach what
+  // they have. Only `none` proofs (instant achievements) skip the camera.
+  const photoOptional = task.proof === "timer" || task.proof === "quiz";
+  const wantsPhoto =
+    task.proof === "photo" || task.proof === "receipt" || (task.proof === "checkbox" && !demo) || photoOptional;
   const ready =
     task.proof === "photo" || task.proof === "receipt"
       ? !!photo
       : task.proof === "checkbox" || task.proof === "none"
-        ? confirmed || task.proof === "none"
+        ? confirmed && (!!photo || demo)
         : task.proof === "quiz"
           ? answers.every((a) => a !== null)
           : task.proof === "timer"
@@ -97,7 +103,7 @@ export function ProofSheet({
     start(async () => {
       const fd = new FormData();
       fd.set("taskId", task.id);
-      fd.set("kind", task.proof);
+      fd.set("kind", task.proof === "checkbox" && !demo ? "photo" : task.proof);
       fd.set("spark", String(task.spark));
       if (photo) fd.set("photo", await downscale(photo), "proof.jpg");
       if (task.proof === "quiz") {
@@ -157,7 +163,7 @@ export function ProofSheet({
               <Verifying key="verifying" photo={preview} />
             ) : (
               <motion.div key="input" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
-                {(task.proof === "photo" || task.proof === "receipt") && (
+                {(wantsPhoto) && (
                   <div>
                     <input ref={fileRef} type="file" accept="image/*" capture="environment" className="sr-only" onChange={(e) => pick(e.target.files?.[0])} aria-label="Proof photo" />
                     {preview ? (
@@ -188,11 +194,13 @@ export function ProofSheet({
                 )}
 
                 {(task.proof === "checkbox" || task.proof === "none") && (
-                  <label className="flex cursor-pointer items-start gap-3 rounded-2xl border border-line p-4 transition-colors hover:border-line-strong">
+                  <label className="mt-3 flex cursor-pointer items-start gap-3 rounded-2xl border border-line p-4 transition-colors hover:border-line-strong">
                     <input type="checkbox" checked={confirmed || task.proof === "none"} disabled={task.proof === "none"} onChange={(e) => setConfirmed(e.target.checked)} className="mt-0.5 size-5 accent-[var(--accent)]" />
                     <span className="text-sm text-text-2">
                       <span className="block font-medium text-text-1">I did this today</span>
-                      Self-declared tasks run on trust, backed by pattern checks. Honesty keeps the leaderboard worth climbing.
+                      {demo
+                        ? "Self-declared tasks run on trust, backed by pattern checks."
+                        : "Tick it, then attach the photo above — the picture is what a reviewer sees if it's ever checked."}
                     </span>
                   </label>
                 )}
@@ -219,7 +227,7 @@ export function ProofSheet({
                 )}
 
                 {task.proof === "quiz" && (
-                  <ol className="space-y-4">
+                  <ol className="mt-3 space-y-4">
                     {quiz.map((item, qi) => (
                       <li key={qi}>
                         <p className="text-sm font-medium">
@@ -243,6 +251,11 @@ export function ProofSheet({
                       </li>
                     ))}
                   </ol>
+                )}
+                {(task.proof === "timer" || task.proof === "quiz") && (
+                  <p className="mt-3 rounded-xl border border-line bg-ink-2/40 px-3 py-2 text-xs text-text-3">
+                    {photo ? "Photo attached — it strengthens the record." : "A photo isn't required here, but attaching one strengthens the record."}
+                  </p>
                 )}
 
                 {verdict?.outcome === "error" && <p role="alert" className="mt-4 rounded-xl border border-danger/30 bg-danger/10 px-3 py-2 text-sm text-danger">{verdict.message}</p>}
@@ -325,8 +338,7 @@ function Result({ verdict, task, onClose, onRetry }: { verdict: Exclude<ProofVer
           <p className="mx-auto mt-3 max-w-sm text-xs leading-relaxed text-text-3">
             <ScanLine className="mr-1 inline size-3.5" aria-hidden /> Why it passed: {verdict.aiReason}
           </p>
-        )}
-        {verdict.demo && <p className="mt-2 text-[0.6875rem] text-spark">Demo verdict — the live app verifies on the server.</p>}
+        )}        {verdict.demo && <p className="mt-2 text-[0.6875rem] text-spark">Demo verdict — the live app verifies on the server.</p>}
         <Button className="mt-6" onClick={onClose}>
           Done
         </Button>

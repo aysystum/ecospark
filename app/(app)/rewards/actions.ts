@@ -232,7 +232,12 @@ export async function equipItemAction(input: { slug: string | null; slot?: strin
       if (process.env.NODE_ENV !== "production") console.error("[reward] equip_item refused:", error.message);
       return { ok: false, error: friendly(error.message, "That couldn't be equipped.") };
     }
+    // The loadout is public: the profile, the feed and the boards all read
+    // profiles.equipped, so they must not keep serving a cached copy.
     revalidatePath("/rewards");
+    revalidatePath("/u", "layout");
+    revalidatePath("/community");
+    revalidatePath("/leaderboard");
     return { ok: true, data: await refreshLive(supabase) };
   }
 

@@ -120,7 +120,12 @@ export function MinesGame() {
    */
   async function autoRound(stakeN: number): Promise<StepResult | null> {
     const route = autoTiles.slice();
-    const gems = route.length > 0 ? Math.min(24, route.length) : Math.max(1, Math.min(24, Number(gemsToPick) || 1));
+    // Only 25 − mines tiles are safe: a plan longer than that would be
+    // guaranteed to hit a mine, so the route is capped like the random count.
+    const safeTiles = 25 - mines;
+    const gems = route.length > 0
+      ? Math.min(safeTiles, route.length)
+      : Math.max(1, Math.min(safeTiles, Number(gemsToPick) || 1));
     const s = await minesStartAction({ mines, stake: stakeN });
     if (!s.ok) {
       reportArenaError(s.error);
@@ -161,6 +166,10 @@ export function MinesGame() {
         setRevealState(cv);
         payout = cv?.payout ?? 0;
       }
+    } else if (v && v.status === "cashed_out") {
+      // The last safe tile settled the round on the server: that win is real,
+      // so the ladder must see it rather than book the round as a loss.
+      payout = v.payout;
     }
     return { payout, stake: stakeN };
   }
@@ -258,11 +267,13 @@ export function MinesGame() {
           <SkPodium tone="gold" onClick={() => auto.stop()}>
             Stop autoplay ({auto.left} left)
           </SkPodium>
-        ) : done && tab === "manual" ? (
+        ) : done ? (
+          // A finished round blocks the next bet until it is cleared, in either
+          // tab — hiding this behind Manual stranded the Auto tab on "New grid".
           <SkPodium onClick={clear}>New grid</SkPodium>
         ) : tab === "auto" ? (
           <SkPodium
-            disabled={pending || stake > balance}
+            disabled={pending || stake > cap}
             onClick={() =>
               void auto.start(
                 {
@@ -280,7 +291,7 @@ export function MinesGame() {
             {pending ? "Dealing…" : `Auto bet ×${Number(rounds) || 1}`}
           </SkPodium>
         ) : (
-          <SkPodium onClick={start} disabled={pending || stake > balance}>
+          <SkPodium onClick={start} disabled={pending || stake > cap}>
             {pending ? "Dealing…" : `Bet — ${formatSpark(stake)}`}
           </SkPodium>
         )}

@@ -24,7 +24,11 @@ export interface StrategyConfig {
 
 export const STRATEGIES: { id: StrategyId; label: string; blurb: string }[] = [
   { id: "flat", label: "Flat", blurb: "The same stake every round." },
-  { id: "martingale", label: "Martingale", blurb: "Multiply after a loss, back to base after a win." },
+  {
+    id: "martingale",
+    label: "Martingale",
+    blurb: "Double the stake after a loss so one win recovers the run; back to base after a win.",
+  },
   { id: "paroli", label: "Paroli", blurb: "Multiply after a win, bank the run on a loss." },
   { id: "dalembert", label: "D'Alembert", blurb: "One unit up on a loss, one unit down on a win." },
   { id: "fibonacci", label: "Fibonacci", blurb: "Walk the ladder down two steps after a win." },
@@ -33,7 +37,7 @@ export const STRATEGIES: { id: StrategyId; label: string; blurb: string }[] = [
 
 export const DEFAULT_STRATEGY: StrategyConfig = { id: "flat", factor: 2, maxSteps: 6, percent: 25 };
 
-const FIB = [1, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89];
+const FIB = [1, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233];
 
 export interface StrategyRun {
   /** The stake the user typed — the anchor every ladder returns to. */
@@ -65,17 +69,31 @@ export function normaliseConfig(partial: Partial<StrategyConfig>): StrategyConfi
 /**
  * The stake for the round after `outcome`, and the step counter it implies.
  * `cap` is the most the table will accept; every result respects it.
+ *
+ * `push` (payout exactly equal to the stake) holds the ladder where it is —
+ * a break-even hand neither doubles a Martingale nor steps a D'Alembert down.
+ *
+ * Martingale: `base · factor^losses`, reset to base on a win. `step` is the
+ * rung the NEXT stake sits on. Once the ladder has walked `maxSteps` rungs —
+ * or the table cap has flattened it, where doubling again cannot recover the
+ * run — it restarts from the first rung instead of stalling on the cap.
  */
-export function nextStake(config: StrategyConfig, run: StrategyRun, outcome: "win" | "loss", cap: number): StrategyRun {
+export function nextStake(config: StrategyConfig, run: StrategyRun, outcome: "win" | "loss" | "push", cap: number): StrategyRun {
   const base = run.base > 0 ? run.base : MIN_STAKE;
   const cfg = normaliseConfig(config);
-  const ceiling = Math.min(cap, base * Math.pow(cfg.factor, cfg.maxSteps));
+  const ceiling = Math.min(cap, ladderCeiling(cfg, base));
+  // A push keeps the exact stake and step — no ladder moves on a wash.
+  if (outcome === "push") return { base, stake: clamp(run.stake, ceiling), step: run.step };
 
   switch (cfg.id) {
     case "martingale": {
       if (outcome === "win") return { base, stake: clamp(base, ceiling), step: 0 };
       const step = Math.min(cfg.maxSteps, run.step + 1);
-      return { base, stake: clamp(base * Math.pow(cfg.factor, step), ceiling), step: step === cfg.maxSteps ? 0 : step };
+      const stake = clamp(base * Math.pow(cfg.factor, step), ceiling);
+      // A rung the cap has flattened no longer recovers the run: reset instead
+      // of posting the same capped stake over and over.
+      const exhausted = step >= cfg.maxSteps || stake >= ceiling;
+      return { base, stake, step: exhausted ? 0 : step };
     }
     case "paroli": {
       if (outcome === "loss") return { base, stake: clamp(base, ceiling), step: 0 };
@@ -93,12 +111,37 @@ export function nextStake(config: StrategyConfig, run: StrategyRun, outcome: "wi
       return { base, stake: clamp(base * FIB[step], ceiling), step };
     }
     case "percent": {
+      // Percentage walks off the previous stake (Stake's own Percentage
+      // strategy): up X% on a win, down X% on a loss, floored at the minimum.
       const factor = 1 + (outcome === "win" ? cfg.percent : -cfg.percent) / 100;
       return { base, stake: clamp(run.stake * factor, ceiling), step: outcome === "win" ? run.step + 1 : 0 };
     }
     case "flat":
     default:
       return { base, stake: clamp(base, ceiling), step: 0 };
+  }
+}
+
+/**
+ * The highest rung each ladder can ever reach on its own — Martingale tops out
+ * at `factor^maxSteps`, Fibonacci at its longest rung, Percentage at
+ * `(1+p)^maxSteps`. Only then is the table cap applied. Using Martingale's
+ * bound for every ladder (as this once did) silently flattened Fibonacci and
+ * D'Alembert runs whenever the multiplier was small.
+ */
+function ladderCeiling(cfg: StrategyConfig, base: number): number {
+  switch (cfg.id) {
+    case "martingale":
+    case "paroli":
+      return base * Math.pow(cfg.factor, cfg.maxSteps);
+    case "fibonacci":
+      return base * FIB[FIB.length - 1];
+    case "percent":
+      return base * Math.pow(1 + cfg.percent / 100, cfg.maxSteps);
+    case "dalembert":
+    case "flat":
+    default:
+      return Number.POSITIVE_INFINITY;
   }
 }
 

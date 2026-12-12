@@ -21,7 +21,11 @@ insert into public.courses (slug, path, title, summary, cover, category, level, 
   ('green-finance', 'Green Finance', 'Money That Grows Things', 'Carbon markets, green bonds and how capital shapes the transition.', '{"motif":"bars","hue":265}'::jsonb, 'learning', 'advanced', 45, 450, 8),
   ('grid-futures', 'Energy', 'Grid Futures', 'Storage, demand response and the 24/7 clean grid: how a power system runs on weather.', '{"motif":"waves","hue":58}'::jsonb, 'energy', 'advanced', 40, 450, 9),
   ('circular-cities', 'Waste & Circularity', 'Circular Cities', 'How cities design waste out: deposit schemes, repair networks, material banks and sharing.', '{"motif":"loops","hue":110}'::jsonb, 'waste', 'advanced', 40, 450, 10),
-  ('regenerative-food', 'Food Systems', 'Regenerative Food', 'Soil carbon, agroforestry and the farms that give back more than they take.', '{"motif":"seeds","hue":18}'::jsonb, 'food', 'expert', 50, 600, 11)
+  ('regenerative-food', 'Food Systems', 'Regenerative Food', 'Soil carbon, agroforestry and the farms that give back more than they take.', '{"motif":"seeds","hue":18}'::jsonb, 'food', 'expert', 50, 600, 11),
+  ('climate-literacy-depth', 'Climate Foundations', 'Climate Literacy in Depth', 'Feedback loops, tipping points and how scientists actually know what they know.', '{"motif":"orbits","hue":168}'::jsonb, 'learning', 'intermediate', 35, 300, 12),
+  ('sustainable-habits', 'Sustainable Living', 'Habits That Stick', 'The psychology of lasting behaviour change — and why streaks work.', '{"motif":"loops","hue":152}'::jsonb, 'learning', 'beginner', 20, 150, 13),
+  ('home-energy-efficiency', 'Energy', 'The Efficiency First-Aid Kit', 'Heat pumps, insulation and the drafts that quietly cost the most.', '{"motif":"bars","hue":42}'::jsonb, 'energy', 'beginner', 22, 150, 14),
+  ('urban-biodiversity', 'Biodiversity', 'City Wildlife Gardening', 'Balconies, windowsills and the species that live closer than you think.', '{"motif":"leaves","hue":96}'::jsonb, 'nature', 'beginner', 24, 150, 15)
 on conflict (slug) do update set path = excluded.path, title = excluded.title, summary = excluded.summary, cover = excluded.cover,
   category = excluded.category, level = excluded.level, duration_min = excluded.duration_min,
   points_reward = excluded.points_reward, order_index = excluded.order_index;
@@ -38,6 +42,10 @@ update public.courses set prerequisites = array(select id from public.courses wh
 update public.courses set prerequisites = array(select id from public.courses where slug in ('energy-switch')) where slug = 'grid-futures';
 update public.courses set prerequisites = array(select id from public.courses where slug in ('waste-circularity')) where slug = 'circular-cities';
 update public.courses set prerequisites = array(select id from public.courses where slug in ('food-systems')) where slug = 'regenerative-food';
+update public.courses set prerequisites = array(select id from public.courses where slug in ('climate-foundations')) where slug = 'climate-literacy-depth';
+update public.courses set prerequisites = '{}'::uuid[] where slug = 'sustainable-habits';
+update public.courses set prerequisites = '{}'::uuid[] where slug = 'home-energy-efficiency';
+update public.courses set prerequisites = '{}'::uuid[] where slug = 'urban-biodiversity';
 
 -- Lessons (bodies are lightweight markdown; figures render client-side).
 insert into public.lessons (course_id, order_index, title, body_mdx, media, duration_min)
@@ -112,7 +120,35 @@ Take-back programmes do the same for electronics and textiles.', '[{"check":{"q"
   ('circular-cities', 3, 'The sharing city', 'Tool libraries, repair cafés and shared mobility mean fewer things sit idle. A drill is used for about 13 minutes in its whole life; sharing it serves a street.', '[]'::jsonb, 14),
   ('regenerative-food', 1, 'Living soil', 'Healthy soil holds water, feeds crops and stores carbon. Cover crops, less tillage and diverse rotations keep it covered, alive and rooted year-round.', '[{"check":{"q":"What does a cover crop do between harvests?","options":["Nothing useful","Protects soil, feeds soil life and can store carbon"],"answer":1,"why":"Bare soil erodes and loses carbon; living roots hold it together and feed the microbes that build it."}}]'::jsonb, 16),
   ('regenerative-food', 2, 'Trees on farms', 'Agroforestry mixes trees with crops or grazing. The trees shade animals, break wind, hold soil and store carbon, while still producing fruit, nuts or timber.', '[]'::jsonb, 17),
-  ('regenerative-food', 3, 'Measuring what matters', 'Soil carbon is real but hard to measure and can be lost again. Good schemes sample soil over years, pay for practices and outcomes, and stay honest about permanence.', '[]'::jsonb, 17)
+  ('regenerative-food', 3, 'Measuring what matters', 'Soil carbon is real but hard to measure and can be lost again. Good schemes sample soil over years, pay for practices and outcomes, and stay honest about permanence.', '[]'::jsonb, 17),
+  ('climate-literacy-depth', 1, 'Feedback loops', 'Ice reflects sunlight; less ice means darker oceans that absorb more heat, melting more ice. That''s a **positive feedback** — warming feeds warming. Water vapour works the same way: warmer air holds more of it, and it is itself a greenhouse gas.
+
+Negative feedbacks counteract: more plant growth in a CO2-rich world absorbs some carbon, but not enough to win the race.', '[{"figure":{"kind":"cumulative-co2"},"check":{"q":"Melting sea ice exposing dark ocean is an example of…","options":["A negative feedback","A positive feedback","A carbon sink"],"answer":1,"why":"Darker surfaces absorb more heat, which drives more melting — the definition of a positive feedback."}}]'::jsonb, 12),
+  ('climate-literacy-depth', 2, 'Tipping points', 'Some systems hold steady until a threshold, then shift abruptly: ice sheets, permafrost, the great ocean currents. Past the point, no amount of later effort restores the old state on human timescales.
+
+That is why the target is *net zero*, not *slightly less*.', '[{"check":{"q":"A tipping point means a change that is…","options":["Gradual and reversible","Abrupt and effectively irreversible","Purely seasonal"],"answer":1,"why":"Crossing a threshold locks the new state in for centuries, which is what makes the targets urgency-driven."}}]'::jsonb, 12),
+  ('climate-literacy-depth', 3, 'How we know', 'Independent lines of evidence agree: surface stations, satellites, ocean buoys, ice cores, tree rings. Every major academy of science on Earth reviews the same data.
+
+Read the sources — IPCC reports are public and readable. Skepticism is healthy when it asks for evidence and accepts it.', '[]'::jsonb, 11),
+  ('sustainable-habits', 1, 'The habit loop', 'Cue, routine, reward. Habits form when the loop repeats often enough to become automatic — the cue triggers the routine without conscious thought.
+
+**Make the cue visible, the routine easy, the reward immediate.** A bike by the door beats a bike in the shed; a tracked streak beats a vague intention.', '[{"check":{"q":"What makes a habit automatic?","options":["Willpower","A repeated cue-routine-reward loop","Expensive equipment"],"answer":1,"why":"Repetition in a stable context is what transfers control from effort to cue."}}]'::jsonb, 7),
+  ('sustainable-habits', 2, 'Streaks and honesty', 'A streak is a promise to your future self. It works because missing one feels like a real loss — that''s the psychology of consistency.
+
+It only works on honesty, though. A fake streak is a mirror with nothing in it. EcoSpark''s streaks count verified actions for exactly that reason.', '[]'::jsonb, 6),
+  ('sustainable-habits', 3, 'Start stupidly small', 'Two minutes of the new behaviour counts. One push-up, one re-washed jar, one cold wash. The point of tiny starts is not the impact of the act — it''s establishing the identity: *I''m someone who does this*.
+
+Scale later. Identity first.', '[{"check":{"q":"The point of starting tiny is…","options":["Maximum first-day impact","Establishing the habit''s identity","Avoiding all effort"],"answer":1,"why":"Small reps build the identity and the loop; scale follows once the loop exists."}}]'::jsonb, 7),
+  ('home-energy-efficiency', 1, 'Find the drafts', 'A candle or a wet hand finds drafts fast: letterbox, door seals, loft hatch, floorboards. A rolled towel and a cheap door sweep fix the worst of them in an afternoon.
+
+Heating a drafty home is like filling a bath with the plug out — stop the leak before buying a bigger tap.', '[{"figure":{"kind":"heat-pump"},"check":{"q":"Fix drafts before…","options":["Buying a bigger boiler or heater","Switching provider","Anything else"],"answer":0,"why":"Insulating the envelope is cheaper and smaller than the heating capacity it replaces."}}]'::jsonb, 8),
+  ('home-energy-efficiency', 2, 'Heat pumps, plainly', 'A heat pump moves heat instead of making it — about three units of heat for every unit of electricity, because moving heat is easier than creating it. Pair one with a decent grid and a heated home emits a fraction of what gas did.', '[{"figure":{"kind":"heat-pump"}}]'::jsonb, 7),
+  ('home-energy-efficiency', 3, 'The quiet loads', 'Standby power, old fridges, always-on chargers: the small stuff adds to 10–15% of a home''s bill. Smart plugs and a once-a-month socket sweep keep it down without anyone noticing the difference.', '[{"check":{"q":"Standby and small loads typically account for…","options":["About 1%","10–15% of the bill","Half the bill"],"answer":1,"why":"It''s invisible but material — and the cheapest savings in the house."}}]'::jsonb, 7),
+  ('urban-biodiversity', 1, 'The balcony effect', 'A pot of native flowers on a city balcony draws pollinators from hundreds of metres. Corridors of roof gardens, window boxes and pocket parks connect fragments into real habitat.
+
+**One pot counts.** Ten neighbours with pots count tenfold.', '[{"figure":{"kind":"pollinator-plate"},"check":{"q":"Why does a single balcony pot matter?","options":["Cities need pollinator corridors, not just parks","It lowers air temperature","It filters rain"],"answer":0,"why":"Fragmented habitat connects when many small patches appear — corridors are made of small pots."}}]'::jsonb, 8),
+  ('urban-biodiversity', 2, 'Feed the soil first', 'Leaf litter, dead wood, unmown edges — the ''messy'' corners are where the food web starts. Tidiness is the enemy of urban biodiversity: a leaf-blown, strimmed park is a desert with grass on it.', '[]'::jsonb, 8),
+  ('urban-biodiversity', 3, 'Light, water, glass', 'Moths, birds and insects are harmed by bright outdoor light, drowned in drainpipes and killed by glass. Window stickers, a water dish with stones, and warm-white bulbs fix two of the three — the drainpipe one needs a rain garden or a watering can.', '[{"check":{"q":"The simplest glass fix for birds is…","options":["Window stickers","Dark curtains","Bigger windows"],"answer":0,"why":"Break-the-reflection stickers are cheap and effective; the pattern matters more than the size."}}]'::jsonb, 8)
 ) as l(slug, ord, title, body, media, dur) on l.slug = c.slug
 on conflict (course_id, order_index) do update set title = excluded.title, body_mdx = excluded.body_mdx,
   media = excluded.media, duration_min = excluded.duration_min;
@@ -146,7 +182,19 @@ delete from public.lessons l using public.courses c where c.id = l.course_id and
   ('circular-cities', 3),
   ('regenerative-food', 1),
   ('regenerative-food', 2),
-  ('regenerative-food', 3)
+  ('regenerative-food', 3),
+  ('climate-literacy-depth', 1),
+  ('climate-literacy-depth', 2),
+  ('climate-literacy-depth', 3),
+  ('sustainable-habits', 1),
+  ('sustainable-habits', 2),
+  ('sustainable-habits', 3),
+  ('home-energy-efficiency', 1),
+  ('home-energy-efficiency', 2),
+  ('home-energy-efficiency', 3),
+  ('urban-biodiversity', 1),
+  ('urban-biodiversity', 2),
+  ('urban-biodiversity', 3)
 );
 
 -- One end-of-course quiz per course (questions public, answers private).
@@ -183,6 +231,18 @@ update public.quizzes z set questions = '[{"q":"Where is most of a product''s im
 insert into public.quizzes (course_id, questions, pass_pct) select id, '[{"q":"Which practice keeps soil covered between harvests?","options":["Deep ploughing","Cover crops","Burning stubble"]},{"q":"Agroforestry means…","options":["Clearing forest for farms","Indoor farming","Mixing trees with crops or grazing"]},{"q":"Why is soil carbon tricky to credit?","options":["It''s hard to measure and can be lost again","It''s invisible to science","It never changes"]},{"q":"Less tillage helps soil by…","options":["Making it drier","Keeping its structure and life intact","Removing roots"]},{"q":"Good soil-carbon schemes…","options":["Pay once and never check","Count every field as carbon-negative","Sample over years and stay honest about permanence"]}]'::jsonb, 70 from public.courses where slug = 'regenerative-food'
   and not exists (select 1 from public.quizzes z where z.course_id = public.courses.id);
 update public.quizzes z set questions = '[{"q":"Which practice keeps soil covered between harvests?","options":["Deep ploughing","Cover crops","Burning stubble"]},{"q":"Agroforestry means…","options":["Clearing forest for farms","Indoor farming","Mixing trees with crops or grazing"]},{"q":"Why is soil carbon tricky to credit?","options":["It''s hard to measure and can be lost again","It''s invisible to science","It never changes"]},{"q":"Less tillage helps soil by…","options":["Making it drier","Keeping its structure and life intact","Removing roots"]},{"q":"Good soil-carbon schemes…","options":["Pay once and never check","Count every field as carbon-negative","Sample over years and stay honest about permanence"]}]'::jsonb, pass_pct = 70 from public.courses c where c.id = z.course_id and c.slug = 'regenerative-food';
+insert into public.quizzes (course_id, questions, pass_pct) select id, '[{"q":"Melting ice exposing dark ocean is a…","options":["Positive feedback","Negative feedback","Tipping point"]},{"q":"Water vapour in a warming world acts as…","options":["A cooling agent","Both feedback and greenhouse gas","Nothing measurable"]},{"q":"Net zero targets exist because…","options":["Every tonne adds to a cumulative total","Some emissions are natural","Fuels are running out"]},{"q":"Tipping points are best described as…","options":["Abrupt and hard to reverse","Slow and steady","Seasonal cycles"]},{"q":"The strongest evidence base comes from…","options":["A single dataset","Independent lines agreeing","Opinion surveys"]}]'::jsonb, 70 from public.courses where slug = 'climate-literacy-depth'
+  and not exists (select 1 from public.quizzes z where z.course_id = public.courses.id);
+update public.quizzes z set questions = '[{"q":"Melting ice exposing dark ocean is a…","options":["Positive feedback","Negative feedback","Tipping point"]},{"q":"Water vapour in a warming world acts as…","options":["A cooling agent","Both feedback and greenhouse gas","Nothing measurable"]},{"q":"Net zero targets exist because…","options":["Every tonne adds to a cumulative total","Some emissions are natural","Fuels are running out"]},{"q":"Tipping points are best described as…","options":["Abrupt and hard to reverse","Slow and steady","Seasonal cycles"]},{"q":"The strongest evidence base comes from…","options":["A single dataset","Independent lines agreeing","Opinion surveys"]}]'::jsonb, pass_pct = 70 from public.courses c where c.id = z.course_id and c.slug = 'climate-literacy-depth';
+insert into public.quizzes (course_id, questions, pass_pct) select id, '[{"q":"The habit loop is cue, routine and…","options":["Reward","Reminder","Record"]},{"q":"Streaks motivate because of…","options":["Loss aversion and consistency","Prizes","Fear"]},{"q":"Why do EcoSpark streaks count only verified actions?","options":["To reward honesty","To slow you down","For legal reasons"]},{"q":"Tiny starts work because they…","options":["Build identity first","Save the most CO2","Avoid exercise"]},{"q":"The best cue is…","options":["Hidden","Visible and specific","Random"]}]'::jsonb, 70 from public.courses where slug = 'sustainable-habits'
+  and not exists (select 1 from public.quizzes z where z.course_id = public.courses.id);
+update public.quizzes z set questions = '[{"q":"The habit loop is cue, routine and…","options":["Reward","Reminder","Record"]},{"q":"Streaks motivate because of…","options":["Loss aversion and consistency","Prizes","Fear"]},{"q":"Why do EcoSpark streaks count only verified actions?","options":["To reward honesty","To slow you down","For legal reasons"]},{"q":"Tiny starts work because they…","options":["Build identity first","Save the most CO2","Avoid exercise"]},{"q":"The best cue is…","options":["Hidden","Visible and specific","Random"]}]'::jsonb, pass_pct = 70 from public.courses c where c.id = z.course_id and c.slug = 'sustainable-habits';
+insert into public.quizzes (course_id, questions, pass_pct) select id, '[{"q":"Seal the envelope before…","options":["Upsizing the heater","Switching tariffs","Painting"]},{"q":"A heat pump works by…","options":["Moving heat","Burning efficiently","Making cold air"]},{"q":"Roughly how much heat per unit of electricity?","options":["Three units","Half a unit","Ten units"]},{"q":"Standby loads are worth fixing because…","options":["They''re 10–15% of the bill","They''re illegal","They break devices"]},{"q":"The cheapest way to find drafts is…","options":["A thermal camera only","A candle or wet hand","Guessing"]}]'::jsonb, 70 from public.courses where slug = 'home-energy-efficiency'
+  and not exists (select 1 from public.quizzes z where z.course_id = public.courses.id);
+update public.quizzes z set questions = '[{"q":"Seal the envelope before…","options":["Upsizing the heater","Switching tariffs","Painting"]},{"q":"A heat pump works by…","options":["Moving heat","Burning efficiently","Making cold air"]},{"q":"Roughly how much heat per unit of electricity?","options":["Three units","Half a unit","Ten units"]},{"q":"Standby loads are worth fixing because…","options":["They''re 10–15% of the bill","They''re illegal","They break devices"]},{"q":"The cheapest way to find drafts is…","options":["A thermal camera only","A candle or wet hand","Guessing"]}]'::jsonb, pass_pct = 70 from public.courses c where c.id = z.course_id and c.slug = 'home-energy-efficiency';
+insert into public.quizzes (course_id, questions, pass_pct) select id, '[{"q":"Balcony pots help because they…","options":["Form corridors in numbers","Cool the city","Recycle water"]},{"q":"The best soil feeder in a city garden is…","options":["Leaf litter and dead wood","Plastic mulch","Weekly digging"]},{"q":"Urban light harms wildlife by…","options":["Confusing nocturnal insects and birds","Bleaching paint","Killing plants"]},{"q":"A bird-safe water dish needs…","options":["Stones or a ramp","A fountain","Cover"]},{"q":"The ''tidy'' garden is bad because it…","options":["Removes the food web''s base","Looks bad","Wastes water"]}]'::jsonb, 70 from public.courses where slug = 'urban-biodiversity'
+  and not exists (select 1 from public.quizzes z where z.course_id = public.courses.id);
+update public.quizzes z set questions = '[{"q":"Balcony pots help because they…","options":["Form corridors in numbers","Cool the city","Recycle water"]},{"q":"The best soil feeder in a city garden is…","options":["Leaf litter and dead wood","Plastic mulch","Weekly digging"]},{"q":"Urban light harms wildlife by…","options":["Confusing nocturnal insects and birds","Bleaching paint","Killing plants"]},{"q":"A bird-safe water dish needs…","options":["Stones or a ramp","A fountain","Cover"]},{"q":"The ''tidy'' garden is bad because it…","options":["Removes the food web''s base","Looks bad","Wastes water"]}]'::jsonb, pass_pct = 70 from public.courses c where c.id = z.course_id and c.slug = 'urban-biodiversity';
 
 insert into public.quiz_keys (quiz_id, answers)
 select z.id, k.answers from public.quizzes z join public.courses c on c.id = z.course_id
@@ -197,7 +257,11 @@ join (values
   ('green-finance', array[1,1,2,0,0]::smallint[]),
   ('grid-futures', array[1,2,0,1,1]::smallint[]),
   ('circular-cities', array[1,2,1,0,1]::smallint[]),
-  ('regenerative-food', array[1,2,0,1,2]::smallint[])
+  ('regenerative-food', array[1,2,0,1,2]::smallint[]),
+  ('climate-literacy-depth', array[0,1,0,0,1]::smallint[]),
+  ('sustainable-habits', array[0,0,0,0,1]::smallint[]),
+  ('home-energy-efficiency', array[0,0,0,0,1]::smallint[]),
+  ('urban-biodiversity', array[0,0,0,0,0]::smallint[])
 ) as k(slug, answers) on k.slug = c.slug
 on conflict (quiz_id) do update set answers = excluded.answers;
 

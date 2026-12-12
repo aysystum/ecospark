@@ -85,12 +85,19 @@ export async function GET() {
   const writes: { symbol: string; source: string; price?: number; run: () => Promise<boolean> }[] = [];
 
   const callTick = async (marketId: string, ticks: { t: number; p: number; v: number }[]): Promise<boolean> => {
-    const tickJson = JSON.stringify(ticks);
+    // `arena_oracle_tick` asserts jsonb_typeof(p_ticks) = 'array'. A
+    // JSON.stringify'd string arrives as a jsonb *string*, the RPC raises
+    // `invalid_ticks`, and — because the failure used to be swallowed here —
+    // the mark froze and every open/market call then died on `price_stale`.
+    // Pass the array itself; supabase-js serialises it correctly.
     if (admin) {
-      const r = await admin.rpc("arena_oracle_tick", { p_market: marketId, p_ticks: tickJson });
+      const r = await admin.rpc("arena_oracle_tick", { p_market: marketId, p_ticks: ticks });
+      if (r.error && process.env.NODE_ENV !== "production") {
+        console.error("[arena] oracle tick refused:", r.error.message);
+      }
       return !r.error;
     }
-    const out = await callRpcRow<{ liquidated?: number }>("arena_oracle_tick", [marketId, tickJson]);
+    const out = await callRpcRow<{ liquidated?: number }>("arena_oracle_tick", [marketId, ticks]);
     return out != null;
   };
 

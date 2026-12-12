@@ -4,9 +4,13 @@ import "server-only";
  * The trading floor's real market feed.
  *
  * Every symbol the Arena trades has a public exchange listing, so the desk
- * charts and marks the *actual* market instead of a synthetic walk. Quotes and
- * candles come from Yahoo Finance's public chart endpoint (no key, one request
- * per symbol gives both), with Coinbase as a spot fallback for crypto.
+ * charts and marks the *actual* market instead of a synthetic walk.
+ *
+ * Quotes come from TradingView's public scanner endpoint first — it streams
+ * near-latest prints for FX, COMEX, NSE and crypto in one keyless call, which
+ * is what the trading floor's badges promise. Yahoo's chart endpoint supplies
+ * the candle *history* (and the quote when TradingView is unreachable), with
+ * Coinbase as a crypto spot fallback.
  *
  * Cached per (symbol, timeframe) so a room full of desks polling every few
  * seconds costs one upstream request per cache window, and in-flight requests
@@ -64,7 +68,9 @@ export interface FeedSnapshot {
 }
 
 interface Listing {
-  /** Yahoo Finance chart symbol. */
+  /** TradingView scanner symbol (EXCHANGE:TICKER) — the primary quote. */
+  tv: string;
+  /** Yahoo Finance chart symbol — candle history and quote fallback. */
   yahoo: string;
   /** Coinbase product, when one exists — a faster spot fallback. */
   coinbase?: string;
@@ -77,20 +83,20 @@ interface Listing {
  * is the cash market or the index itself.
  */
 export const FEED_LISTINGS: Record<string, Listing> = {
-  EURUSD: { yahoo: "EURUSD=X", venue: "FX · Yahoo Finance" },
-  GBPUSD: { yahoo: "GBPUSD=X", venue: "FX · Yahoo Finance" },
-  USDJPY: { yahoo: "JPY=X", venue: "FX · Yahoo Finance" },
-  USDINR: { yahoo: "INR=X", venue: "FX · Yahoo Finance" },
-  XAUUSD: { yahoo: "GC=F", venue: "COMEX gold · Yahoo Finance" },
-  XAGUSD: { yahoo: "SI=F", venue: "COMEX silver · Yahoo Finance" },
-  RELIANCE: { yahoo: "RELIANCE.NS", venue: "NSE · Yahoo Finance" },
-  TCS: { yahoo: "TCS.NS", venue: "NSE · Yahoo Finance" },
-  HDFCBANK: { yahoo: "HDFCBANK.NS", venue: "NSE · Yahoo Finance" },
-  NIFTY50: { yahoo: "^NSEI", venue: "NSE · Yahoo Finance" },
-  BANKNIFTY: { yahoo: "^NSEBANK", venue: "NSE · Yahoo Finance" },
-  BTCUSD: { yahoo: "BTC-USD", coinbase: "BTC-USD", venue: "Crypto · Yahoo Finance" },
-  ETHUSD: { yahoo: "ETH-USD", coinbase: "ETH-USD", venue: "Crypto · Yahoo Finance" },
-  SOLUSD: { yahoo: "SOL-USD", coinbase: "SOL-USD", venue: "Crypto · Yahoo Finance" },
+  EURUSD: { tv: "FX:EURUSD", yahoo: "EURUSD=X", venue: "FX · TradingView" },
+  GBPUSD: { tv: "FX:GBPUSD", yahoo: "GBPUSD=X", venue: "FX · TradingView" },
+  USDJPY: { tv: "FX:USDJPY", yahoo: "JPY=X", venue: "FX · TradingView" },
+  USDINR: { tv: "FX_IDC:USDINR", yahoo: "INR=X", venue: "FX · TradingView" },
+  XAUUSD: { tv: "COMEX:GC1!", yahoo: "GC=F", venue: "COMEX gold · TradingView" },
+  XAGUSD: { tv: "COMEX:SI1!", yahoo: "SI=F", venue: "COMEX silver · TradingView" },
+  RELIANCE: { tv: "NSE:RELIANCE", yahoo: "RELIANCE.NS", venue: "NSE · TradingView" },
+  TCS: { tv: "NSE:TCS", yahoo: "TCS.NS", venue: "NSE · TradingView" },
+  HDFCBANK: { tv: "NSE:HDFCBANK", yahoo: "HDFCBANK.NS", venue: "NSE · TradingView" },
+  NIFTY50: { tv: "NSE:NIFTY", yahoo: "^NSEI", venue: "NSE · TradingView" },
+  BANKNIFTY: { tv: "NSE:BANKNIFTY", yahoo: "^NSEBANK", venue: "NSE · TradingView" },
+  BTCUSD: { tv: "BINANCE:BTCUSDT", yahoo: "BTC-USD", coinbase: "BTC-USD", venue: "Crypto · TradingView" },
+  ETHUSD: { tv: "BINANCE:ETHUSDT", yahoo: "ETH-USD", coinbase: "ETH-USD", venue: "Crypto · TradingView" },
+  SOLUSD: { tv: "BINANCE:SOLUSDT", yahoo: "SOL-USD", coinbase: "SOL-USD", venue: "Crypto · TradingView" },
 };
 
 export function feedSymbols(): string[] {
@@ -204,6 +210,49 @@ async function fetchYahoo(yahoo: string, tf: Timeframe): Promise<FeedSnapshot | 
   return null;
 }
 
+/* ── TradingView: the primary quote ─────────────────────────────────────── */
+
+interface TVQuote {
+  price: number;
+  changePct: number;
+  changeAbs: number;
+  asOf: number;
+}
+
+/**
+ * One keyless call to TradingView's public scanner returns a *streaming*
+ * near-latest print for any listed symbol across FX, COMEX, NSE and crypto.
+ * It is the floor's primary quote; any failure is silent so the caller can
+ * fall through to the candle history or a spot source.
+ */
+async function fetchTradingView(tvSymbol: string): Promise<TVQuote | null> {
+  try {
+    const url =
+      "https://scanner.tradingview.com/symbol?symbol=" +
+      encodeURIComponent(tvSymbol) +
+      "&fields=close,change,change_abs,update_mode";
+    const res = await fetch(url, {
+      cache: "no-store",
+      signal: AbortSignal.timeout(6_000),
+      headers: { "user-agent": UA, accept: "application/json" },
+    });
+    if (!res.ok) return null;
+    const j = (await res.json()) as { close?: number; change?: number; change_abs?: number };
+    const price = Number(j.close);
+    if (!Number.isFinite(price) || price <= 0) return null;
+    return {
+      price,
+      changePct: Number(j.change) || 0,
+      changeAbs: Number(j.change_abs) || 0,
+      // The scanner does not stamp a print time; a successful read is current
+      // enough to call live, and the badge says which venue answered.
+      asOf: Date.now(),
+    };
+  } catch {
+    return null;
+  }
+}
+
 /** Crypto spot, straight from the exchange — used only when Yahoo is unreachable. */
 async function fetchCoinbase(product: string): Promise<number | null> {
   try {
@@ -259,10 +308,33 @@ export async function getFeed(symbol: string, tf: Timeframe = "1m", seedPrice = 
   if (pending) return pending;
 
   const task = (async () => {
-    const snap = await fetchYahoo(listing.yahoo, tf);
+    // Both in parallel: TradingView owns the headline quote, Yahoo owns the
+    // candle history a chart needs. Whichever answers, the caller gets a desk.
+    const [tv, snap] = await Promise.all([fetchTradingView(listing.tv), fetchYahoo(listing.yahoo, tf)]);
     if (snap) {
+      if (tv) {
+        // Overlay the fresher print onto the history's quote block.
+        snap.quote.price = tv.price;
+        snap.quote.change = tv.changeAbs;
+        snap.quote.changePct = tv.changePct;
+        snap.quote.prevClose = tv.price - tv.changeAbs;
+        snap.quote.at = tv.asOf;
+        snap.quote.freshness = "live";
+        snap.quote.venue = listing.venue;
+      }
       cache.set(key, snap);
       return snap;
+    }
+    if (tv) {
+      // No history available, but the market price is real: chart it flat at
+      // the true last print rather than inventing a series.
+      const flat = flatSeries(tv.price, tf, symbol, listing.venue);
+      flat.quote.prevClose = tv.price - tv.changeAbs;
+      flat.quote.change = tv.changeAbs;
+      flat.quote.changePct = tv.changePct;
+      flat.quote.freshness = "live";
+      cache.set(key, flat);
+      return flat;
     }
     // Crypto has a second, faster source; everything else falls back to the
     // last mark we saw, then to the seeded price.

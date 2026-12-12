@@ -48,10 +48,17 @@ export function CrashGame() {
   const setCrash = useArenaStore((s) => s.setCrash);
   const apply = useArenaStore((s) => s.applyResult);
   const balance = useArenaStore((s) => s.balance);
+  const maxBet = useArenaStore((s) => s.maxBet);
   const autoAborted = useRef(false);
+  /** Bumped on every stop/restart so a stale awaited round cannot re-arm. */
+  const autoRun = useRef(0);
+  const timer = useRef(0);
 
   const running = phase.round != null;
   const auto = autoCashOut.trim() === "" ? null : Number(autoCashOut);
+  /** A usable auto cash-out target — autoplay needs one to settle its rounds. */
+  const autoTarget = auto != null && Number.isFinite(auto) && auto >= 1.01 ? auto : null;
+  const cap = Math.min(maxBet, balance || maxBet);
 
   function finish(r: Extract<OkResult, { settled?: unknown }>) {
     cancelAnimationFrame(raf.current);
@@ -93,6 +100,23 @@ export function CrashGame() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [phase.round?.roundId]);
 
+  // A round can reach this component after it mounted — hydrated a tick later,
+  // or left open while the user was back in the lobby. Adopting it is the only
+  // way to cash it out: without this it is orphaned server-side and every new
+  // bet is refused with "finish your open round first".
+  useEffect(() => {
+    if (phase.round || !storeCrash) return;
+    // Adoption is derived state arriving from the store one tick after mount.
+    // Deferring the writes keeps the effect out of the render pass.
+    const t = window.setTimeout(() => {
+      setPhase({ round: storeCrash, settled: null });
+      displayRef.current = 1;
+      setDisplay(1);
+      startTicks(storeCrash.startedAt);
+    }, 0);
+    return () => window.clearTimeout(t);
+  }, [storeCrash, phase.round, startTicks]);
+
   // An auto cash-out settles on the server, but only when the server is asked:
   // poll the sync path until the round resolves so the target actually fires.
   const roundId = phase.round?.roundId;
@@ -119,10 +143,16 @@ export function CrashGame() {
   }, [roundId, roundAuto]);
 
   const liftOff = useCallback(
-    async function liftOff(stakeAmount: number) {
-      const r = await crashStartAction({ stake: stakeAmount, autoCashOut: auto });
+    async function liftOff(stakeAmount: number, target: number | null = autoTarget) {
+      const r = await crashStartAction({ stake: stakeAmount, autoCashOut: target });
       if (!r.ok) {
         reportArenaError(r.error);
+        // The server may still hold a round this client never adopted (a
+        // reload mid-flight): sync it so the next attempt is not blocked.
+        const held = useArenaStore.getState().open.crash ?? phase.round;
+        if (held) void crashSyncAction({ roundId: held.roundId }).then((s) => {
+          if (s.ok) apply(s);
+        });
         return false;
       }
       apply(r);
@@ -138,7 +168,7 @@ export function CrashGame() {
       return false;
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [auto, startTicks],
+    [autoTarget, startTicks],
   );
 
   const start = useCallback(
@@ -171,38 +201,58 @@ export function CrashGame() {
     [phase.round?.roundId],
   );
 
-  // Auto mode: repeat lift-off → immediate cash-out at target (or ride it if
-  // no target), for N rounds, abortable. Honest: uses the same manual actions.
+  // Auto mode: repeat lift-off → cash out at the target → wait for the server
+  // to settle, for N rounds, abortable. It refuses to run without a target:
+  // with none, the round would only end on a crash and the run would ride
+  // every stake into the ground.
   const runAuto = useCallback(
     async function runAuto() {
-      const rounds = Math.max(1, Math.min(50, Number(autoRounds) || 10));
+      if (autoTarget == null) {
+        reportArenaError("Auto needs an auto cash-out target — set one above 1.01× first.");
+        return;
+      }
+      const rounds = Math.max(1, Math.min(50, Math.floor(Number(autoRounds)) || 10));
       autoAborted.current = false;
+      autoRun.current += 1;
+      const runId = autoRun.current;
       setAutoState({ running: true, left: rounds });
       for (let i = 0; i < rounds; i++) {
-        if (autoAborted.current) break;
-        const ok = await liftOff(stake);
+        if (autoAborted.current || autoRun.current !== runId) break;
+        // Never lift a stake the wallet cannot cover.
+        if (useArenaStore.getState().balance < stake) {
+          reportArenaError("Auto stopped — not enough Spark left for another round.");
+          break;
+        }
+        const ok = await liftOff(stake, autoTarget);
         if (!ok) break;
-        // ride until the round ends (auto cash-out or crash — the server settles)
-        await new Promise<void>((resolve) => {
+        // Ride until the server settles (auto cash-out or crash).
+        const settled = await new Promise<boolean>((resolve) => {
           const check = () => {
-            if (autoAborted.current) return resolve();
-            if (useArenaStore.getState().open.crash == null) return resolve();
-            window.setTimeout(check, 150);
+            if (autoAborted.current || autoRun.current !== runId) return resolve(false);
+            if (useArenaStore.getState().open.crash == null) return resolve(true);
+            timer.current = window.setTimeout(check, 150);
           };
           check();
         });
+        if (!settled) break;
         const left = rounds - i - 1;
-        setAutoState(left > 0 && !autoAborted.current ? { running: true, left } : null);
-        if (left > 0) await new Promise((r) => window.setTimeout(r, 700));
+        if (left > 0 && !autoAborted.current && autoRun.current === runId) {
+          setAutoState({ running: true, left });
+          await new Promise<void>((r) => {
+            timer.current = window.setTimeout(r, 700);
+          });
+        }
       }
       setAutoState(null);
     },
-    [autoRounds, liftOff, stake],
+    [autoRounds, autoTarget, liftOff, stake],
   );
 
   useEffect(() => () => {
     cancelAnimationFrame(raf.current);
     autoAborted.current = true;
+    autoRun.current += 1;
+    window.clearTimeout(timer.current);
   }, []);
 
   const canBet = !running && !pending && !(autoState?.running ?? false);
@@ -222,7 +272,7 @@ export function CrashGame() {
           ]}
         />
 
-        <SkBetAmount value={stake} onChange={setStake} disabled={!canBet} cap={Math.max(stake, balance)} />
+        <SkBetAmount value={stake} onChange={setStake} disabled={!canBet} cap={cap} />
 
         <SkField label="Auto cash-out" readout="optional">
           <div className={cn("sk-input", !canBet && "opacity-60")}>
@@ -263,14 +313,31 @@ export function CrashGame() {
         )}
 
         {running ? (
-          <SkPodium onClick={bail} disabled={pending} tone="gold">
-            Cash out {formatSpark(Math.floor(stake * display))}
-          </SkPodium>
+          <>
+            <SkPodium onClick={bail} disabled={pending} tone="gold">
+              Cash out {formatSpark(Math.floor(stake * display))}
+            </SkPodium>
+            {autoState?.running && (
+              <SkPodium
+                onClick={() => {
+                  autoAborted.current = true;
+                  autoRun.current += 1;
+                  window.clearTimeout(timer.current);
+                  setAutoState(null);
+                }}
+                tone="ghost"
+              >
+                Stop auto ({autoState.left} left)
+              </SkPodium>
+            )}
+          </>
         ) : tab === "auto" ? (
           autoState?.running ? (
             <SkPodium
               onClick={() => {
                 autoAborted.current = true;
+                autoRun.current += 1;
+                window.clearTimeout(timer.current);
                 setAutoState(null);
               }}
               tone="gold"
@@ -278,12 +345,12 @@ export function CrashGame() {
               Stop auto ({autoState.left} left)
             </SkPodium>
           ) : (
-            <SkPodium onClick={runAuto} disabled={!canBet || balance < stake}>
-              Auto bet — {autoRounds} rounds
+            <SkPodium onClick={runAuto} disabled={!canBet || stake > cap || autoTarget == null}>
+              {autoTarget == null ? "Set a cash-out target" : `Auto bet — ${autoRounds} rounds`}
             </SkPodium>
           )
         ) : (
-          <SkPodium onClick={start} disabled={!canBet || balance < stake}>
+          <SkPodium onClick={start} disabled={!canBet || stake > cap}>
             <Rocket className="mr-1.5 inline size-4" aria-hidden />
             {pending ? "Lifting off…" : `Lift off — ${formatSpark(stake)}`}
           </SkPodium>

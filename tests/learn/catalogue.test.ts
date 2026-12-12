@@ -20,6 +20,10 @@ const CORRECT: Record<string, string[]> = {
   "grid-futures": ["Batteries", "Shifting use to when supply is plentiful", "It hides fossil power in hours with no clean supply", "Storage and flexibility", "A portfolio matched to timescales"],
   "circular-cities": ["At design", "Over 90%", "Modular parts and standard screws", "Most tools sit idle almost all the time", "Return products to makers for reuse or recycling"],
   "regenerative-food": ["Cover crops", "Mixing trees with crops or grazing", "It's hard to measure and can be lost again", "Keeping its structure and life intact", "Sample over years and stay honest about permanence"],
+  "climate-literacy-depth": ["Positive feedback", "Both feedback and greenhouse gas", "Every tonne adds to a cumulative total", "Abrupt and hard to reverse", "Independent lines agreeing"],
+  "sustainable-habits": ["Reward", "Loss aversion and consistency", "To reward honesty", "Build identity first", "Visible and specific"],
+  "home-energy-efficiency": ["Upsizing the heater", "Moving heat", "Three units", "They're 10–15% of the bill", "A candle or wet hand"],
+  "urban-biodiversity": ["Form corridors in numbers", "Leaf litter and dead wood", "Confusing nocturnal insects and birds", "Stones or a ramp", "Removes the food web's base"],
 };
 
 describe("Learn catalogue", () => {
@@ -82,6 +86,6 @@ describe("Learn catalogue", () => {
     const paths = coursesByPath();
     expect(paths[0].path).toBe("Climate Foundations");
     expect(paths.flatMap((p) => p.courses)).toHaveLength(COURSES.length);
-    expect(coursesUnlockedBy("climate-foundations").map((c) => c.slug).sort()).toEqual(["energy-switch", "green-finance"]);
+    expect(coursesUnlockedBy("climate-foundations").map((c) => c.slug).sort()).toEqual(["climate-literacy-depth", "energy-switch", "green-finance"]);
   });
 });
