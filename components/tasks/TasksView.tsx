@@ -1,39 +1,90 @@
 "use client";
 
+import Image from "next/image";
 import { usePathname, useSearchParams } from "next/navigation";
 import { AnimatePresence, LayoutGroup, motion, useReducedMotion } from "motion/react";
-import { useMemo, useState } from "react";
-import { BookOpen, Camera, Check, Clock, Globe, Hand, Leaf, Receipt, ScanLine, Sparkles, Timer } from "lucide-react";
-import { selfAssignAction, type ProofVerdict } from "@/app/(app)/tasks/actions";
-import { formatCountdown, useMidnightCountdown } from "@/components/shell/StreakFlame";
+import { useEffect, useMemo, useState } from "react";
+import { BookOpen, Camera, Check, Clock, Globe, Hand, Leaf, Lightbulb, Plus, Receipt, ScanLine, ShieldCheck, Sparkles, Timer, X } from "lucide-react";
+import { myProposalsAction, proposeTaskAction, type ProofVerdict } from "@/app/(app)/tasks/actions";
+import { TaskCountdown } from "@/components/tasks/Countdown";
 import { useViewerStore } from "@/components/shell/viewerStore";
 import { Chip } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { SparkIcon } from "@/components/ui/SparkIcon";
 import type { TasksPageData } from "@/lib/data/tasks";
 import type { ProofType, TaskCategory, TodayTask } from "@/lib/data/types";
-import type { CompletedTask, PoolTemplate } from "@/lib/demo/tasks";
+import type { CompletedTask } from "@/lib/demo/tasks";
 import { formatCo2, formatSpark } from "@/lib/economy/format";
+import { resolveMedia } from "@/lib/media";
 import { cn } from "@/lib/cn";
 import { ProofSheet } from "./ProofSheet";
+import { ProposeSheet } from "./ProposeSheet";
 
-type Tab = "active" | "completed" | "pool";
+type Tab = "active" | "completed";
 
 const PROOF_ICON: Record<ProofType, typeof Camera> = { photo: Camera, receipt: Receipt, checkbox: Hand, timer: Timer, quiz: BookOpen, geo: Globe, none: Sparkles };
 const PROOF_LABEL: Record<ProofType, string> = { photo: "Photo", receipt: "Receipt", checkbox: "Self-declared", timer: "Timer", quiz: "Quiz", geo: "Check-in", none: "Instant" };
-const CATEGORIES: TaskCategory[] = ["energy", "water", "waste", "transport", "food", "nature", "community", "learning"];
+
+/** Category-tinted placeholder artwork shown before (or without) a hero image. */
+function HeroArt({ category }: { category: TaskCategory }) {
+  const Icon = { energy: Lightbulb, water: Leaf, waste: Leaf, transport: Globe, food: Leaf, nature: Leaf, community: Hand, learning: BookOpen }[category] ?? Leaf;
+  return (
+    <span className="grid size-full place-items-center" style={{ background: `color-mix(in oklab, var(--cat-${category}) 16%, transparent)` }}>
+      <Icon className="size-10 opacity-70" style={{ color: `var(--cat-${category})` }} aria-hidden />
+    </span>
+  );
+}
+
+/**
+ * The hero (§1.4). A full-bleed ambient layer behind the card's top half,
+ * feathered into the panel on every edge so it never reads as a pasted
+ * rectangle and never steals room from the copy. The mask is a soft ellipse
+ * anchored right, which keeps the image visible while the text stays crisp.
+ */
+function TaskHero({ task }: { task: TodayTask }) {
+  return (
+    <div className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden>
+      <div className="absolute inset-0">
+        {task.imageUrl ? (
+          <Image
+            src={resolveMedia(task.imageUrl) ?? ""}
+            alt=""
+            fill
+            sizes="(min-width: 768px) 45vw, 100vw"
+            className="object-cover object-right opacity-[0.55] transition-[opacity,transform] duration-700 ease-[var(--ease-spring)] group-hover:scale-[1.04] group-hover:opacity-[0.72]"
+            loading="lazy"
+          />
+        ) : (
+          <HeroArt category={task.category} />
+        )}
+      </div>
+      {/* Feathering: panel on the left, fading to transparent toward the image's heart. */}
+      <span className="absolute inset-0 bg-[linear-gradient(to_right,var(--panel)_0%,color-mix(in_oklab,var(--panel)_92%,transparent)_28%,color-mix(in_oklab,var(--panel)_45%,transparent)_58%,transparent_100%)]" />
+      {/* Feathering top/bottom so the art dissolves rather than ending on a hard edge. */}
+      <span className="absolute inset-0 bg-[linear-gradient(to_bottom,color-mix(in_oklab,var(--panel)_10%,transparent)_0%,transparent_38%,color-mix(in_oklab,var(--panel)_72%,transparent)_100%)]" />
+      {/* A whisper of the category colour ties the art to the card's accent. */}
+      <span className="absolute inset-0 opacity-[0.14] mix-blend-soft-light" style={{ background: `radial-gradient(120% 90% at 100% 0%, ${`var(--cat-${task.category})`} 0%, transparent 62%)` }} />
+    </div>
+  );
+}
 
 export function TasksView({ data }: { data: TasksPageData }) {
   const params = useSearchParams();
   const pathname = usePathname();
-  const initialTab = (["active", "completed", "pool"].includes(params.get("tab") ?? "") ? params.get("tab") : "active") as Tab;
-  // Local state so switching is instant; the URL is kept in sync for sharing
-  // and back/forward via the native History API (no server round-trip).
-  const [tab, setTabState] = useState<Tab>(initialTab);
+  const requestedTab = (["active", "completed"].includes(params.get("tab") ?? "") ? params.get("tab") : "active") as Tab;
+  const [tab, setTabState] = useState<Tab>(requestedTab);
+  const mineOpen = params.get("mine") === "1";
 
   const [active, setActive] = useState<TodayTask[]>(data.active);
   const [completed, setCompleted] = useState<CompletedTask[]>(data.completed);
   const [proofFor, setProofFor] = useState<TodayTask | null>(null);
+  const [proposing, setProposing] = useState(false);
+  // The empty state's call-to-action opens the same sheet (one source of truth).
+  useEffect(() => {
+    const onPropose = () => setProposing(true);
+    window.addEventListener("ecospark:propose", onPropose);
+    return () => window.removeEventListener("ecospark:propose", onPropose);
+  }, []);
   const balance = useViewerStore((s) => s.balance);
   const locked = useViewerStore((s) => s.locked);
   const applyWallet = useViewerStore((s) => s.applyWallet);
@@ -68,8 +119,8 @@ export function TasksView({ data }: { data: TasksPageData }) {
   const tabs: { id: Tab; label: string; count?: number }[] = [
     { id: "active", label: "Active", count: open.filter((t) => t.state !== "submitted").length },
     { id: "completed", label: "Completed" },
-    { id: "pool", label: "Pool" },
   ];
+  void mineOpen;
 
   return (
     <div>
@@ -80,31 +131,37 @@ export function TasksView({ data }: { data: TasksPageData }) {
             {doneToday.length} of {active.length} verified today · one verified task keeps your {data.viewer.streakCurrent}-day streak alive
           </p>
         </div>
-        <div role="tablist" aria-label="Task views" className="glass inline-flex rounded-2xl p-1">
-          <LayoutGroup id="task-tabs">
-            {tabs.map((t) => (
-              <button
-                key={t.id}
-                role="tab"
-                aria-selected={tab === t.id}
-                onClick={() => setTab(t.id)}
-                className={cn("relative rounded-xl px-4 py-2 text-sm font-medium transition-colors", tab === t.id ? "text-text-1" : "text-text-3 hover:text-text-1")}
-              >
-                {tab === t.id && <motion.span layoutId="tab-pill" className="absolute inset-0 rounded-xl bg-white/[0.08] ring-1 ring-line-strong" transition={{ type: "spring", stiffness: 420, damping: 34 }} />}
-                <span className="relative flex items-center gap-2">
-                  {t.label}
-                  {t.count !== undefined && t.count > 0 && <span className="grid min-w-5 place-items-center rounded-full bg-accent px-1.5 text-[0.6875rem] font-bold text-accent-ink">{t.count}</span>}
-                </span>
-              </button>
-            ))}
-          </LayoutGroup>
+        <div className="flex items-center gap-2">
+          <Button variant="secondary" size="sm" data-propose onClick={() => setProposing(true)}>
+            <Plus className="size-4" aria-hidden /> Propose a task
+          </Button>
+          <div role="tablist" aria-label="Task views" className="glass inline-flex rounded-2xl p-1">
+            <LayoutGroup id="task-tabs">
+              {tabs.map((t) => (
+                <button
+                  key={t.id}
+                  role="tab"
+                  aria-selected={tab === t.id}
+                  onClick={() => setTab(t.id)}
+                  className={cn("relative rounded-xl px-4 py-2 text-sm font-medium transition-colors", tab === t.id ? "text-text-1" : "text-text-3 hover:text-text-1")}
+                >
+                  {tab === t.id && <motion.span layoutId="tab-pill" className="absolute inset-0 rounded-xl bg-white/[0.08] ring-1 ring-line-strong" transition={{ type: "spring", stiffness: 420, damping: 34 }} />}
+                  <span className="relative flex items-center gap-2">
+                    {t.label}
+                    {t.count !== undefined && t.count > 0 && <span className="grid min-w-5 place-items-center rounded-full bg-accent px-1.5 text-[0.6875rem] font-bold text-accent-ink">{t.count}</span>}
+                  </span>
+                </button>
+              ))}
+            </LayoutGroup>
+          </div>
         </div>
       </header>
 
+      {mineOpen !== false && <ProposalsStrip />}
+
       <div className="mt-6">
-        {tab === "active" && <ActiveList tasks={open} timezone={data.viewer.timezone} onComplete={setProofFor} />}
+        {tab === "active" && <ActiveList tasks={open} onComplete={setProofFor} />}
         {tab === "completed" && <CompletedList items={completed} />}
-        {tab === "pool" && <PoolBrowser pool={data.pool} demo={data.viewer.mode === "demo"} />}
       </div>
 
       <AnimatePresence>
@@ -117,15 +174,53 @@ export function TasksView({ data }: { data: TasksPageData }) {
             onResolved={(v) => resolved(proofFor, v)}
           />
         )}
+        {proposing && <ProposeSheet demo={data.viewer.mode === "demo"} onClose={() => setProposing(false)} />}
       </AnimatePresence>
     </div>
   );
 }
 
+/* ── Your proposals (§1.6) ─────────────────────────────────────────────── */
+
+interface MyProposal {
+  id: string;
+  title: string;
+  state: string;
+  createdAt: string;
+}
+
+function ProposalsStrip() {
+  const [proposals, setProposals] = useState<MyProposal[] | null>(null);
+  useEffect(() => {
+    void myProposalsAction().then((r) => setProposals(r.ok ? r.proposals : []));
+  }, []);
+  if (proposals === null || proposals.length === 0) return null;
+  return (
+    <section aria-label="Your task proposals" className="glass mt-5 flex flex-wrap items-center gap-3 rounded-2xl px-4 py-3 text-xs">
+      <span className="inline-flex items-center gap-1.5 font-semibold uppercase tracking-[0.14em] text-text-3">
+        <Lightbulb className="size-3.5 text-accent" aria-hidden /> Your proposals
+      </span>
+      {proposals.map((p) => (
+        <span key={p.id} className="inline-flex items-center gap-2 rounded-full border border-line bg-ink-2/60 px-3 py-1.5">
+          <span className="max-w-52 truncate font-medium text-text-1">{p.title}</span>
+          {p.state === "pending_review" ? (
+            <span className="inline-flex items-center gap-1 text-info">
+              <ScanLine className="size-3" aria-hidden /> in review
+            </span>
+          ) : p.state === "rejected" ? (
+            <span className="inline-flex items-center gap-1 text-danger">
+              <X className="size-3" aria-hidden /> declined
+            </span>
+          ) : null}
+        </span>
+      ))}
+    </section>
+  );
+}
+
 /* ── Active ────────────────────────────────────────────────────────────── */
 
-function ActiveList({ tasks, timezone, onComplete }: { tasks: TodayTask[]; timezone: string; onComplete: (t: TodayTask) => void }) {
-  const left = useMidnightCountdown(timezone);
+function ActiveList({ tasks, onComplete }: { tasks: TodayTask[]; onComplete: (t: TodayTask) => void }) {
   const reduce = useReducedMotion();
   if (tasks.length === 0) {
     return (
@@ -134,7 +229,10 @@ function ActiveList({ tasks, timezone, onComplete }: { tasks: TodayTask[]; timez
           <Check className="size-7" aria-hidden />
         </span>
         <p className="mt-5 font-display text-2xl font-semibold">All clear for today</p>
-        <p className="mx-auto mt-2 max-w-sm text-sm text-text-2">Every assigned task is done. The Pool has more — they pay at the daily taper rate past 1,200 Spark.</p>
+        <p className="mx-auto mt-2 max-w-sm text-sm text-text-2">Every assigned task is done. Propose your own task — if it passes review, everyone can take it on.</p>
+        <Button variant="secondary" size="sm" className="mt-5" onClick={() => window.dispatchEvent(new CustomEvent("ecospark:propose"))}>
+          <Plus className="size-4" aria-hidden /> Propose a task
+        </Button>
       </div>
     );
   }
@@ -149,7 +247,7 @@ function ActiveList({ tasks, timezone, onComplete }: { tasks: TodayTask[]; timez
             animate={{ opacity: 1, y: 0, transition: { delay: i * 0.05 } }}
             exit={reduce ? { opacity: 0 } : { opacity: 0, y: -30, scale: 1.04, filter: "blur(10px)", transition: { duration: 0.6 } }}
           >
-            <TaskCard task={t} left={left} onComplete={() => onComplete(t)} />
+            <TaskCard task={t} onComplete={() => onComplete(t)} />
           </motion.li>
         ))}
       </AnimatePresence>
@@ -157,29 +255,42 @@ function ActiveList({ tasks, timezone, onComplete }: { tasks: TodayTask[]; timez
   );
 }
 
-function TaskCard({ task, left, onComplete }: { task: TodayTask; left: number | null; onComplete: () => void }) {
+function TaskCard({ task, onComplete }: { task: TodayTask; onComplete: () => void }) {
   const Icon = PROOF_ICON[task.proof];
   const color = `var(--cat-${task.category})`;
   const review = task.state === "submitted";
   return (
-    <article className={cn("panel group relative flex h-full flex-col overflow-hidden rounded-[var(--radius-xl)] p-5 transition-transform duration-500 ease-[var(--ease-spring)]", !review && "hover:-translate-y-1")}>
-      <div aria-hidden className="absolute -right-12 -top-12 size-40 rounded-full opacity-20 blur-3xl transition-opacity duration-500 group-hover:opacity-35" style={{ background: color }} />
+    <article className={cn("panel group relative flex h-full flex-col overflow-hidden rounded-[var(--radius-xl)] transition-transform duration-500 ease-[var(--ease-spring)]", !review && "hover:-translate-y-1")}>
+      <div aria-hidden className="absolute -left-12 -top-12 size-40 rounded-full opacity-20 blur-3xl transition-opacity duration-500 group-hover:opacity-35" style={{ background: color }} />
       <div aria-hidden className="absolute inset-y-0 left-0 w-1" style={{ background: color, boxShadow: `0 0 18px ${color}` }} />
-      <div className="relative flex items-start justify-between gap-3">
-        <span className="text-[0.6875rem] font-semibold uppercase tracking-[0.16em]" style={{ color }}>
-          {task.category}
-        </span>
-        {task.isDailyBonus && <Chip tone="spark">1.5× Daily bonus</Chip>}
-        {review && (
-          <Chip className="border-info/30 bg-info/10 text-info">
-            <ScanLine className="size-3" aria-hidden /> Under review
-          </Chip>
-        )}
+      <TaskHero task={task} />
+      <div className="relative flex-1 p-5">
+        <div className="flex items-start gap-2 pr-16">
+          <span className="text-[0.6875rem] font-semibold uppercase tracking-[0.16em]" style={{ color }}>
+            {task.category}
+          </span>
+          {task.isDailyBonus && <Chip tone="spark">1.5×</Chip>}
+        </div>
+        <h3 className="mt-2 max-w-[92%] text-[1.0625rem] font-semibold leading-snug tracking-[-0.01em] text-text-1 [text-shadow:0_1px_12px_rgb(0_0_0/0.45)]">
+          {task.title}
+        </h3>
+        <p className="mt-1.5 line-clamp-3 max-w-[94%] text-[0.8125rem] leading-relaxed text-text-2">{task.description}</p>
       </div>
-      <h3 className="relative mt-2 text-lg font-semibold leading-snug">{task.title}</h3>
-      <p className="relative mt-1.5 text-sm leading-relaxed text-text-2">{task.description}</p>
 
-      <dl className="relative mt-4 grid grid-cols-2 gap-x-4 gap-y-2 text-xs text-text-3">
+      {task.state === "rejected" && task.reviewNote && (
+        <p className="relative mx-5 mt-3 rounded-xl border border-danger/25 bg-danger/[0.07] px-3 py-2 text-xs leading-relaxed text-danger">
+          <X className="mr-1.5 inline size-3.5" aria-hidden />
+          <span className="font-semibold">Not accepted:</span> {task.reviewNote}
+        </p>
+      )}
+      {task.state === "verified" && task.approveNote && (
+        <p className="relative mx-5 mt-3 rounded-xl border border-success/25 bg-success/[0.07] px-3 py-2 text-xs leading-relaxed text-success">
+          <ShieldCheck className="mr-1.5 inline size-3.5" aria-hidden />
+          <span className="font-semibold">Approved:</span> {task.approveNote}
+        </p>
+      )}
+
+      <dl className="relative mt-4 grid grid-cols-2 gap-x-4 gap-y-2 px-5 text-xs text-text-3">
         <div className="flex items-center gap-1.5">
           <dt className="sr-only">Difficulty</dt>
           <dd className="flex gap-0.5" aria-label={`Difficulty ${task.difficulty} of 5`}>
@@ -202,19 +313,40 @@ function TaskCard({ task, left, onComplete }: { task: TodayTask; left: number | 
         )}
         <div className="flex items-center gap-1.5">
           <dt className="sr-only">Expires</dt>
+          {/* Urgency is TaskCountdown's job: it owns the shared clock, so the
+              card never reads Date.now() during render. */}
           <Clock className="size-3.5" aria-hidden />
-          <dd className="tabular">{left !== null ? `${formatCountdown(left)} left` : "Today"}</dd>
+          <dd>
+            {task.state === "verified" ? (
+              <span className="text-success">Verified</span>
+            ) : task.isDailyBonus && task.expiresAt ? (
+              // Only the daily bonus races the clock. The ordinary line has no
+              // deadline — it refills as it is worked — so a countdown there
+              // would be inventing pressure the rules don't apply.
+              <TaskCountdown expiresAt={task.expiresAt} />
+            ) : (
+              <span className="text-text-3">Any time today</span>
+            )}
+          </dd>
         </div>
       </dl>
 
-      <div className="relative mt-auto flex items-center justify-between gap-3 pt-5">
-        <span className="flex items-center gap-1.5 font-display text-2xl font-semibold text-spark tabular">
-          +{task.spark}
-          <SparkIcon className="size-5" />
-        </span>
-        <Button size="sm" variant={review ? "secondary" : "primary"} disabled={review} onClick={onComplete}>
-          {review ? "Awaiting review" : task.state === "rejected" ? "Resubmit" : "Complete"}
-        </Button>
+      <div className="relative mt-auto flex items-center justify-between gap-3 px-5 pb-5 pt-4">
+        {review ? (
+          <Chip className="border-info/30 bg-info/10 text-info">
+            <ScanLine className="size-3" aria-hidden /> Under review
+          </Chip>
+        ) : (
+          <span className="flex items-center gap-1.5 font-display text-2xl font-semibold text-spark tabular">
+            +{task.spark}
+            <SparkIcon className="size-5" />
+          </span>
+        )}
+        {task.state !== "verified" && (
+          <Button size="sm" variant={review ? "secondary" : "primary"} disabled={review} onClick={onComplete}>
+            {review ? "Awaiting review" : task.state === "rejected" ? "Resubmit" : "Complete"}
+          </Button>
+        )}
       </div>
     </article>
   );
@@ -281,109 +413,6 @@ function CompletedList({ items }: { items: CompletedTask[] }) {
           </ul>
         </section>
       ))}
-    </div>
-  );
-}
-
-/* ── Pool ──────────────────────────────────────────────────────────────── */
-
-function PoolBrowser({ pool, demo }: { pool: PoolTemplate[]; demo: boolean }) {
-  const [cats, setCats] = useState<TaskCategory[]>([]);
-  const [added, setAdded] = useState<Record<string, string>>({});
-  async function add(id: string) {
-    setAdded((a) => ({ ...a, [id]: "…" }));
-    const r = await selfAssignAction(id);
-    setAdded((a) => ({ ...a, [id]: r.ok ? "Added ✓" : (r.message ?? "Couldn't add") }));
-  }
-  const [maxDiff, setMaxDiff] = useState(5);
-  const [proof, setProof] = useState<ProofType | "all">("all");
-  const filtered = pool.filter((p) => (cats.length === 0 || cats.includes(p.category)) && p.difficulty <= maxDiff && (proof === "all" || p.proof === proof));
-
-  return (
-    <div>
-      <div className="glass flex flex-col gap-4 rounded-[var(--radius-lg)] p-4 lg:flex-row lg:items-center">
-        <div className="flex flex-wrap gap-1.5" role="group" aria-label="Filter by category">
-          {CATEGORIES.map((c) => {
-            const on = cats.includes(c);
-            return (
-              <button
-                key={c}
-                aria-pressed={on}
-                onClick={() => setCats((xs) => (on ? xs.filter((x) => x !== c) : [...xs, c]))}
-                className={cn("rounded-full border px-3 py-1 text-xs font-medium capitalize transition-colors", on ? "border-transparent text-text-1" : "border-line text-text-3 hover:text-text-1")}
-                style={on ? { background: `color-mix(in oklab, var(--cat-${c}) 18%, transparent)`, boxShadow: `inset 0 0 0 1px var(--cat-${c})` } : undefined}
-              >
-                {c}
-              </button>
-            );
-          })}
-        </div>
-        <div className="flex flex-wrap items-center gap-4 lg:ml-auto">
-          <label className="flex items-center gap-2 text-xs text-text-3">
-            Max difficulty
-            <input type="range" min={1} max={5} value={maxDiff} onChange={(e) => setMaxDiff(Number(e.target.value))} className="w-24 accent-[var(--accent)]" />
-            <span className="w-3 tabular text-text-1">{maxDiff}</span>
-          </label>
-          <select value={proof} onChange={(e) => setProof(e.target.value as ProofType | "all")} aria-label="Filter by proof type" className="h-8 rounded-lg border border-line bg-ink-1 px-2 text-xs text-text-2">
-            <option value="all">Any proof</option>
-            {(Object.keys(PROOF_LABEL) as ProofType[]).map((p) => (
-              <option key={p} value={p}>
-                {PROOF_LABEL[p]}
-              </option>
-            ))}
-          </select>
-        </div>
-      </div>
-
-      <p className="mt-4 text-xs text-text-3" aria-live="polite">
-        {filtered.length} task{filtered.length === 1 ? "" : "s"} · self-assigned tasks count toward the daily taper
-      </p>
-      <ul className="mt-3 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-        {filtered.map((p) => {
-          const Icon = PROOF_ICON[p.proof];
-          const color = `var(--cat-${p.category})`;
-          return (
-            <li key={p.id} className="panel flex flex-col rounded-[var(--radius-lg)] p-4">
-              <div className="flex items-center justify-between">
-                <span className="text-[0.6875rem] font-semibold uppercase tracking-[0.14em]" style={{ color }}>
-                  {p.category}
-                </span>
-                {p.origin !== "curated" && <span className="text-[0.625rem] uppercase tracking-wider text-text-3">{p.origin === "ai" ? "Agent-written" : "Community"}</span>}
-              </div>
-              <p className="mt-1.5 font-medium leading-snug">{p.title}</p>
-              <p className="mt-1 line-clamp-2 text-xs text-text-3">{p.description}</p>
-              <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-text-3">
-                <span className="flex gap-0.5" aria-label={`Difficulty ${p.difficulty} of 5`}>
-                  {[1, 2, 3, 4, 5].map((d) => (
-                    <span key={d} className="h-1.5 w-2.5 rounded-full" style={{ background: d <= p.difficulty ? color : "var(--line-strong)" }} />
-                  ))}
-                </span>
-                <span className="flex items-center gap-1">
-                  <Icon className="size-3" aria-hidden />
-                  {PROOF_LABEL[p.proof]}
-                </span>
-                {p.co2Grams > 0 && <span>{formatCo2(p.co2Grams)}</span>}
-                <span>{formatSpark(p.timesCompleted)} done</span>
-              </div>
-              <div className="mt-auto flex items-center justify-between pt-4">
-                <span className="flex items-center gap-1 font-semibold text-spark tabular">
-                  +{p.spark}
-                  <SparkIcon className="size-3.5" />
-                </span>
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  disabled={demo || !!added[p.id]}
-                  title={demo ? "Self-assignment needs the live backend" : undefined}
-                  onClick={() => add(p.id)}
-                >
-                  {added[p.id] ?? "Add to today"}
-                </Button>
-              </div>
-            </li>
-          );
-        })}
-      </ul>
     </div>
   );
 }

@@ -100,8 +100,8 @@ export const LEDGER_LABELS: Record<LedgerReason, string> = {
   market_refund: "Prediction refund",
   pool_contribution: "Pool contribution",
   pool_payout: "Pool payout",
-  admin_grant: "Adjustment from EcoSpark",
-  admin_revoke: "Adjustment from EcoSpark",
+  admin_grant: "Adjustment by staff",
+  admin_revoke: "Adjustment by staff",
   migration_baseline: "Opening balance",
   correction: "Correction",
 };

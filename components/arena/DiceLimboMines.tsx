@@ -31,6 +31,8 @@ export function DiceGame() {
   const apply = useArenaStore((s) => s.applyResult);
   const balance = useArenaStore((s) => s.balance);
   const maxBet = useArenaStore((s) => s.maxBet);
+  // The rail's ceiling: the tier cap and the spendable balance, whichever is lower.
+  const cap = Math.min(maxBet, balance || maxBet);
   const auto = useAutoplay();
   const strategy = useBetStrategy();
 
@@ -79,7 +81,7 @@ export function DiceGame() {
           ]}
         />
 
-        <SkBetAmount value={stake} onChange={setStake} disabled={auto.running} cap={Math.max(stake, balance)} />
+        <SkBetAmount value={stake} onChange={setStake} disabled={auto.running} cap={cap} />
 
         <SkField label="Bet direction">
           <SkTabs
@@ -146,7 +148,7 @@ export function DiceGame() {
           </SkPodium>
         ) : (
           <SkPodium
-            disabled={pending || stake > balance}
+            disabled={pending || stake > cap}
             onClick={() =>
               tab === "auto"
                 ? void auto.start(
@@ -156,7 +158,7 @@ export function DiceGame() {
                       stopLoss: stopLoss ? Number(stopLoss) : null,
                       strategy: strategy.config,
                       base: stake,
-                      cap: Math.min(maxBet, balance || maxBet),
+                      cap,
                     },
                     rollOnce,
                   )
@@ -278,6 +280,8 @@ export function LimboGame() {
   const apply = useArenaStore((s) => s.applyResult);
   const balance = useArenaStore((s) => s.balance);
   const maxBet = useArenaStore((s) => s.maxBet);
+  // The rail's ceiling: the tier cap and the spendable balance, whichever is lower.
+  const cap = Math.min(maxBet, balance || maxBet);
   const auto = useAutoplay();
   const strategy = useBetStrategy();
 
@@ -333,7 +337,7 @@ export function LimboGame() {
           ]}
         />
 
-        <SkBetAmount value={stake} onChange={setStake} disabled={auto.running} cap={Math.max(stake, balance)} />
+        <SkBetAmount value={stake} onChange={setStake} disabled={auto.running} cap={cap} />
 
         <SkField label="Target multiplier" readout={`${(winChance * 100).toFixed(2)}% to win`}>
           <div className="sk-input">
@@ -383,7 +387,7 @@ export function LimboGame() {
           </SkPodium>
         ) : (
           <SkPodium
-            disabled={pending || stake > balance}
+            disabled={pending || stake > cap}
             onClick={() =>
               tab === "auto"
                 ? void auto.start(
@@ -393,7 +397,7 @@ export function LimboGame() {
                       stopLoss: stopLoss ? Number(stopLoss) : null,
                       strategy: strategy.config,
                       base: stake,
-                      cap: Math.min(maxBet, balance || maxBet),
+                      cap,
                     },
                     playOnce,
                   )

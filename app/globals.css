@@ -100,6 +100,101 @@
   --ink-3: #10122a;
 }
 
+/* ── More palettes ────────────────────────────────────────────────────────
+   Each is a complete surface + accent set, not just a hue swap: the inks
+   shift so a gold theme reads warm, a slate theme reads cool, and the accent
+   pair stays legible against its own ground. `data-theme` drives all of them,
+   so a member's choice paints the whole app without a rebuild. */
+
+[data-theme="gold"] {
+  --accent: #ffd166;
+  --accent-2: #ffe9a8;
+  --accent-ink: #1c1200;
+  --accent-glow: rgb(255 209 102 / 0.38);
+  --ink-0: #050403;
+  --ink-1: #0c0a06;
+  --ink-2: #141009;
+  --ink-3: #1e170d;
+  --ink-4: #2a2012;
+  --line: rgb(255 226 170 / 0.08);
+  --line-strong: rgb(255 226 170 / 0.16);
+  --text-1: #fbf4e2;
+  --text-2: #c4b595;
+  --text-3: #857a62;
+}
+[data-theme="slate"] {
+  --accent: #9db4ff;
+  --accent-2: #c9d4ff;
+  --accent-ink: #05080f;
+  --accent-glow: rgb(157 180 255 / 0.32);
+  --ink-0: #04060a;
+  --ink-1: #080c13;
+  --ink-2: #0e141d;
+  --ink-3: #151e2a;
+  --ink-4: #1d2938;
+  --line: rgb(190 210 255 / 0.07);
+  --line-strong: rgb(190 210 255 / 0.14);
+  --text-1: #e9eefa;
+  --text-2: #a6b3c8;
+  --text-3: #6f7c92;
+}
+[data-theme="rose"] {
+  --accent: #ff8fb0;
+  --accent-2: #ffc2d4;
+  --accent-ink: #20050c;
+  --accent-glow: rgb(255 143 176 / 0.34);
+  --ink-0: #070305;
+  --ink-1: #0f0609;
+  --ink-2: #180b11;
+  --ink-3: #231019;
+  --ink-4: #301620;
+  --line: rgb(255 200 215 / 0.07);
+  --line-strong: rgb(255 200 215 / 0.15);
+  --text-1: #fbeaf0;
+  --text-2: #c2a3ae;
+  --text-3: #8a6f79;
+}
+[data-theme="aurora"] {
+  --accent: #7cf7d4;
+  --accent-2: #9fb8ff;
+  --accent-ink: #02120f;
+  --accent-glow: rgb(124 247 212 / 0.38);
+  --ink-0: #03060b;
+  --ink-1: #060d14;
+  --ink-2: #0a151f;
+  --ink-3: #101f2c;
+  --ink-4: #172c3c;
+  --line: rgb(180 240 255 / 0.07);
+  --line-strong: rgb(180 240 255 / 0.15);
+  --text-1: #e6f7f6;
+  --text-2: #9fb9bd;
+  --text-3: #6a8388;
+}
+
+/* ── Accessibility: contrast and comfort ──────────────────────────────────
+   Independent of the palette, these are the toggles the settings panel
+   exposes. `readable` lifts the low-contrast greys and thickens hairlines;
+   `calm` damps glow and motion for vestibular comfort. */
+
+[data-contrast="high"] {
+  --text-2: #d7e6dd;
+  --text-3: #b3c4ba;
+  --line: rgb(220 255 236 / 0.14);
+  --line-strong: rgb(220 255 236 / 0.26);
+}
+[data-theme="gold"][data-contrast="high"] { --text-2: #e8dcc2; --text-3: #cbbd9e; }
+
+[data-calm="true"] {
+  --accent-glow: transparent;
+}
+[data-calm="true"] *,
+[data-calm="true"] *::before,
+[data-calm="true"] *::after {
+  animation-duration: 0.001ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.001ms !important;
+}
+
 @theme inline {
   --color-ink-0: var(--ink-0);
   --color-ink-1: var(--ink-1);

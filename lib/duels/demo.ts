@@ -1,6 +1,6 @@
 import "server-only";
 
-import { demoSlice, lockDemoFunds, releaseDemoFunds, type DemoSession } from "@/lib/demo/session";
+import { creditDemo, demoSlice, lockDemoFunds, releaseDemoFunds, type DemoSession } from "@/lib/demo/session";
 import { isFaucetReason, type LedgerReason } from "@/lib/economy/ledger";
 import type { TaskCategory } from "@/lib/data/types";
 
@@ -32,6 +32,15 @@ export interface DemoDuel {
   stake: number;
   createdAt: number;
   endsAt: number;
+  /** A custom duel posted publicly: title, objective, skill tag, difficulty. */
+  isPublic?: boolean;
+  title?: string | null;
+  objective?: string | null;
+  skill?: string | null;
+  difficulty?: 1 | 2 | 3 | null;
+  /** When the duel was settled, and how: the first finisher, or the window. */
+  settledAt?: number;
+  settledBy?: "finish" | "deadline" | null;
   /** Who posted the challenge. */
   challenger: "me" | DuelOpponent;
   /** null while the challenge sits in the lobby. */
@@ -133,7 +142,20 @@ function myScoreFromLedger(s: DemoSession, since: number): number {
 
 /* ── Actions (pure slice transitions; the caller moves the money) ─────── */
 
-export function createDuel(slice: DemoDuelsSlice, s: DemoSession, input: { category: DuelCategory; stake: number; duration: DuelDuration; mode: "direct" | "lobby" }): DemoDuel {
+export function createDuel(
+  slice: DemoDuelsSlice,
+  s: DemoSession,
+  input: {
+    category: DuelCategory;
+    stake: number;
+    duration: DuelDuration;
+    mode: "direct" | "lobby";
+    title?: string | null;
+    objective?: string | null;
+    skill?: string | null;
+    difficulty?: 1 | 2 | 3 | null;
+  },
+): DemoDuel {
   const now = Date.now();
   const id = `dx${now.toString(36)}${Math.floor(Math.random() * 1296).toString(36)}`;
   const duel: DemoDuel = {
@@ -142,6 +164,11 @@ export function createDuel(slice: DemoDuelsSlice, s: DemoSession, input: { categ
     stake: input.stake,
     createdAt: now,
     endsAt: now + DURATIONS[input.duration],
+    isPublic: input.mode === "lobby",
+    title: input.title ?? null,
+    objective: input.objective ?? null,
+    skill: input.skill ?? null,
+    difficulty: input.difficulty ?? null,
     challenger: "me",
     opponent: input.mode === "direct" ? seededOpponent(id) : null,
     myScore: 0,
@@ -174,21 +201,44 @@ export function cancelDuel(slice: DemoDuelsSlice, s: DemoSession, id: string): D
   return duel;
 }
 
-/** Settle one duel whose window has closed. */
-function settle(slice: DemoDuelsSlice, s: DemoSession, duel: DemoDuel): void {
-  duel.status = "settled";
+/**
+ * Pay a won duel, exactly as duel_settle() does in SQL: the winner's own
+ * stake is released back to spendable, the rival's stake is destroyed, and
+ * the winnings (the rival's stake less the rake) are credited separately.
+ * The rake is burned, never paid to anyone.
+ */
+function awardWinner(s: DemoSession, duel: DemoDuel, idempotencyKey: string): void {
   const pot = duel.stake * 2;
   const rake = Math.floor(pot * DUEL_RAKE);
-  if (duel.myScore > duel.theirScore) {
-    duel.result = "won";
-    duel.payout = pot - rake;
-    slice.record.won += 1;
-    releaseDemoFunds(s, duel.stake, duel.payout, {
+  const prize = pot - rake;
+  releaseDemoFunds(s, duel.stake, duel.stake, {
+    reason: "pool_payout",
+    memo: `Duel won vs ${opponentName(duel)} — your stake back`,
+    refType: "duel",
+    idempotencyKey: `${idempotencyKey}:won`,
+  });
+  if (prize - duel.stake > 0) {
+    creditDemo(s, {
+      amount: prize - duel.stake,
       reason: "pool_payout",
       memo: `Duel won vs ${opponentName(duel)} — ${(100 - DUEL_RAKE * 100).toFixed(0)}% of the pot`,
       refType: "duel",
-      idempotencyKey: `duel:settle:${duel.id}`,
+      idempotencyKey: `${idempotencyKey}:win`,
+      metadata: { rake },
     });
+  }
+  duel.payout = prize;
+}
+
+/** Settle one duel whose window has closed. */
+function settle(slice: DemoDuelsSlice, s: DemoSession, duel: DemoDuel): void {
+  duel.status = "settled";
+  duel.settledAt = duel.endsAt;
+  duel.settledBy = "deadline";
+  if (duel.myScore > duel.theirScore) {
+    duel.result = "won";
+    slice.record.won += 1;
+    awardWinner(s, duel, `duel:settle:${duel.id}`);
   } else if (duel.myScore < duel.theirScore) {
     duel.result = "lost";
     duel.payout = 0;
@@ -208,9 +258,33 @@ function opponentName(duel: DemoDuel): string {
 }
 
 /**
- * The heartbeat: counts the viewer's real ledger points, advances each
- * rival's simulated score along its seeded pace, and settles anything whose
- * window has closed. Called on page load, on poll, and after actions.
+ * When the simulated rival would have got its first verified task. A duel
+ * ends the moment one side has one, so the rival needs a believable moment:
+ * its seeded pace says how hard it is trying, and the finish lands somewhere
+ * between half and five-sixths of the window. The viewer's own first faucet
+ * credit inside the window is the real equivalent, read from the ledger.
+ */
+function rivalFinishAt(duel: DemoDuel): number {
+  const pace = rivalPace(duel.id); // 45–100 "effort"
+  const fraction = 0.83 - (pace - 45) / 55 * 0.33; // 0.83 easy … 0.5 hard
+  return duel.createdAt + (duel.endsAt - duel.createdAt) * fraction;
+}
+
+/** The first verified-action credit the viewer earned inside the window. */
+function myFinishAt(s: DemoSession, duel: DemoDuel): number | null {
+  for (const e of s.wallet.ledger) {
+    const at = Date.parse(e.createdAt);
+    if (at < duel.createdAt) break;
+    if (at <= Date.now() && e.amount > 0 && isFaucetReason(e.reason as LedgerReason)) return at;
+  }
+  return null;
+}
+
+/**
+ * The heartbeat: counts the viewer's real ledger points, advances the rival's
+ * simulated score, and settles the first side to finish — or, if neither
+ * does, whoever leads when the window closes. Called on page load, on poll,
+ * and after actions.
  */
 export function syncDuels(slice: DemoDuelsSlice, s: DemoSession): void {
   const now = Date.now();
@@ -220,7 +294,42 @@ export function syncDuels(slice: DemoDuelsSlice, s: DemoSession): void {
     const span = duel.endsAt - duel.createdAt;
     const hours = (span / 36e5) * Math.min(1, Math.max(0, (now - duel.createdAt) / span));
     duel.theirScore = Math.round(rivalPace(duel.id) * hours);
+
+    const mine = myFinishAt(s, duel);
+    const theirs = rivalFinishAt(duel);
+    if (mine !== null && mine <= theirs) {
+      settleInstant(slice, s, duel, true);
+      continue;
+    }
+    if (theirs <= now) {
+      settleInstant(slice, s, duel, false);
+      continue;
+    }
     if (now >= duel.endsAt) settle(slice, s, duel);
+  }
+}
+
+/** The first finisher takes it; the loser's stake is spent, exactly as live. */
+function settleInstant(slice: DemoDuelsSlice, s: DemoSession, duel: DemoDuel, iWon: boolean): void {
+  duel.status = "settled";
+  duel.settledAt = Date.now();
+  duel.settledBy = "finish";
+  if (iWon) {
+    duel.myScore = Math.max(duel.myScore, 1);
+    duel.result = "won";
+    slice.record.won += 1;
+    awardWinner(s, duel, `duel:settle:${duel.id}`);
+  } else {
+    duel.theirScore = Math.max(duel.theirScore, 1);
+    duel.result = "lost";
+    duel.payout = 0;
+    slice.record.lost += 1;
+    releaseDemoFunds(s, duel.stake, 0, {
+      reason: "pool_contribution",
+      memo: `Duel lost vs ${opponentName(duel)} — they got there first`,
+      refType: "duel",
+      idempotencyKey: `duel:settle:${duel.id}`,
+    });
   }
 }
 
@@ -233,6 +342,13 @@ export interface DuelView {
   pot: number;
   createdAt: string;
   endsAt: string;
+  isPublic: boolean;
+  title: string | null;
+  objective: string | null;
+  skill: string | null;
+  difficulty: 1 | 2 | 3 | null;
+  /** How the duel ended: the first finisher, or the 24h horn. */
+  settledBy: "finish" | "deadline" | null;
   status: DuelStatus;
   challenger: "you" | { username: string; displayName: string; blurb: string };
   opponent: { username: string; displayName: string; blurb: string } | null;
@@ -252,6 +368,12 @@ export function duelView(d: DemoDuel): DuelView {
     pot: d.stake * 2,
     createdAt: new Date(d.createdAt).toISOString(),
     endsAt: new Date(d.endsAt).toISOString(),
+    isPublic: Boolean(d.isPublic),
+    title: d.title ?? null,
+    objective: d.objective ?? null,
+    skill: d.skill ?? null,
+    difficulty: d.difficulty ?? null,
+    settledBy: d.settledBy ?? null,
     status: d.status,
     challenger: d.challenger === "me" ? "you" : (d.challenger as DuelOpponent),
     opponent: rival ? { username: rival.username, displayName: rival.displayName, blurb: rival.blurb } : null,

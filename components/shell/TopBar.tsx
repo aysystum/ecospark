@@ -13,6 +13,7 @@ import { TIERS } from "@/lib/economy/tiers";
 import type { Viewer } from "@/lib/data/types";
 import { formatCountdown, StreakFlame, useMidnightCountdown } from "./StreakFlame";
 import { useViewerStore } from "./viewerStore";
+import { Avatar as AvatarPrimitive } from "@/components/ui/Avatar";
 
 export function TopBar({ viewer, unread }: { viewer: Viewer; unread: number }) {
   const hydrate = useViewerStore((s) => s.hydrate);
@@ -113,7 +114,26 @@ export function TopBar({ viewer, unread }: { viewer: Viewer; unread: number }) {
   );
 }
 
-export function Avatar({ viewer, size = 34 }: { viewer: Pick<Viewer, "displayName" | "avatarUrl" | "tier">; size?: number }) {
+export function Avatar({
+  viewer,
+  size = 34,
+}: {
+  viewer: Pick<Viewer, "displayName" | "avatarUrl" | "tier" | "username"> & { frame?: Viewer["frame"] };
+  size?: number;
+}) {
+  // An equipped frame wins over the tier ring: the member paid Spark for it,
+  // so it must be the thing they see in the corner of every page.
+  if (viewer.frame?.colors?.length) {
+    return (
+      <AvatarPrimitive
+        username={viewer.username}
+        displayName={viewer.displayName}
+        avatarUrl={viewer.avatarUrl}
+        size={size <= 32 ? "sm" : size <= 44 ? "md" : "lg"}
+        frame={{ colors: viewer.frame.colors, style: viewer.frame.style as never, rarity: viewer.frame.rarity }}
+      />
+    );
+  }
   const ring = ["#7fd4a3", "#46f0a0", "#2fd6b4", "#4fb6ff", "#b27dff", "#ffcb5c"][viewer.tier];
   return (
     <span

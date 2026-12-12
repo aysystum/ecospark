@@ -174,7 +174,7 @@ export function PerpsDesk({ initial, symbols }: { initial: PerpData; symbols?: s
             </div>
           )}
           <p className="border-t border-line px-4 py-2 text-[0.625rem] leading-relaxed text-text-3">
-            Real exchange data — Yahoo Finance for equities, FX, metals and crypto (Coinbase spot as a second source). Orders settle against the mark the
+            Real exchange data — TradingView's streaming quotes for FX, metals, Indian equities and crypto, with Yahoo Finance supplying candle history and Coinbase a crypto spot fallback. Orders settle against the mark the
             keeper writes from this same tape, so the chart and your fill are the same price.{" "}
             <span className="uppercase tracking-wider text-text-3/70">tape: {source}</span>
           </p>

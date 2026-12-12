@@ -30,6 +30,12 @@ export interface RewardsResult {
   error?: string;
   data?: RewardsPageData;
   drop?: DropPayload;
+  /**
+   * The authoritative loadout after an equip/unequip: slot → item slug.
+   * Equip answers with just this instead of a full page refetch, which is
+   * what made the button feel like it took five seconds.
+   */
+  equipped?: Record<string, string>;
 }
 
 const FRIENDLY: Record<string, string> = {
@@ -232,8 +238,28 @@ export async function equipItemAction(input: { slug: string | null; slot?: strin
       if (process.env.NODE_ENV !== "production") console.error("[reward] equip_item refused:", error.message);
       return { ok: false, error: friendly(error.message, "That couldn't be equipped.") };
     }
+
+    // Read back the loadout in one cheap row and translate ids → slugs. This is
+    // the whole response: no catalogue, no loot tables, no openings.
+    const uid = (await supabase.auth.getUser()).data.user?.id ?? null;
+    const equipped: Record<string, string> = {};
+    if (uid) {
+      const [{ data: prof }, { data: items }] = await Promise.all([
+        supabase.from("profiles").select("equipped").eq("id", uid).maybeSingle(),
+        supabase.from("reward_items").select("id, slug"),
+      ]);
+      const slugById = new Map(((items ?? []) as { id: string; slug: string }[]).map((i) => [i.id, i.slug]));
+      for (const [slt, id] of Object.entries(((prof as { equipped?: Record<string, string> } | null)?.equipped) ?? {})) {
+        const slug = slugById.get(id);
+        if (slug) equipped[slt] = slug;
+      }
+    }
+
+    // Only the two surfaces that render the loadout need invalidating. The
+    // public profile is dynamic, so it re-reads on its next visit anyway.
     revalidatePath("/rewards");
-    return { ok: true, data: await refreshLive(supabase) };
+    revalidatePath("/leaderboard");
+    return { ok: true, equipped };
   }
 
   return mutateDemoSession((s): RewardsResult => {

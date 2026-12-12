@@ -4,12 +4,15 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { readDemoSession } from "@/lib/demo/session";
 import { isDemoMode } from "@/lib/env";
+import { getViewer } from "@/lib/data/viewer";
 import { COURSES } from "@/lib/learn/catalogue";
 import { readLearnState } from "@/lib/learn/demo-progress";
 import { liveProgressMap } from "@/lib/learn/live";
 import { CourseCover } from "@/components/learn/CourseCover";
 import { Skeleton } from "@/components/ui/Skeleton";
-import { CheckCircle2, Clock, Lock } from "lucide-react";
+import { PageViewTracker } from "@/components/shell/PageViewTracker";
+import { recommendCourses, type CourseRecommendation } from "@/lib/learn/recommend";
+import { CheckCircle2, Clock, Lock, Sparkles } from "lucide-react";
 import { cn } from "@/lib/cn";
 
 /** Per-request route: render on demand rather than blocking the prerender. */
@@ -45,6 +48,8 @@ async function Catalogue() {
   const lessonsDone = (slug: string) => progress[slug]?.lessonsDone.length ?? 0;
 
   const paths = [...new Set(COURSES.map((c) => c.path))];
+  const viewer = await getViewer();
+  const recs: CourseRecommendation[] = await recommendCourses(progress, { viewerId: viewer.id });
 
   return (
     <div className="mx-auto max-w-5xl px-4 pb-16 pt-6">
@@ -57,6 +62,29 @@ async function Catalogue() {
           </p>
         </div>
       </div>
+
+      {recs.length > 0 && (
+        <section aria-label="Recommended next" className="mt-5">
+          <h2 className="flex items-center gap-2 text-sm font-semibold text-text-2">
+            <Sparkles className="size-4 text-accent" aria-hidden /> Next for you
+          </h2>
+          <div className="mt-3 grid gap-3 sm:grid-cols-3">
+            {recs.map((r) => (
+              <Link
+                key={r.slug}
+                href={`/learn/${r.slug}`}
+                className="group relative overflow-hidden rounded-3xl border border-accent/25 bg-accent/[0.05] p-4 transition-colors hover:border-accent/50"
+              >
+                <p className="text-sm font-semibold text-text-1">{r.title}</p>
+                <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-text-2">{r.reason}</p>
+                <p className="tabular mt-2 text-[0.5625rem] text-text-3">
+                  {r.minutes} min · <span className="text-[var(--spark)]">{r.reward} Spark</span>
+                </p>
+              </Link>
+            ))}
+          </div>
+        </section>
+      )}
 
       {paths.map((path) => {
         const courses = COURSES.filter((c) => c.path === path);

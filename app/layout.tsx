@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { IBM_Plex_Mono, IBM_Plex_Sans, Lexend } from "next/font/google";
 import { env } from "@/lib/env";
+import { APPEARANCE_BOOT_SCRIPT } from "@/components/shell/AppearanceApplier";
 import "./globals.css";
 import "../components/arena/stake/stake.css";
 
@@ -41,7 +42,11 @@ export const viewport: Viewport = {
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
-    <html lang="en" dir="ltr" className={`${lexend.variable} ${plexSans.variable} ${plexMono.variable}`}>
+    <html lang="en" dir="ltr" suppressHydrationWarning className={`${lexend.variable} ${plexSans.variable} ${plexMono.variable}`}>
+      <head>
+        {/* Runs before the first paint so a saved theme never flashes the default. */}
+        <script dangerouslySetInnerHTML={{ __html: APPEARANCE_BOOT_SCRIPT }} />
+      </head>
       <body>{children}</body>
     </html>
   );

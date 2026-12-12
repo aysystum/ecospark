@@ -22,6 +22,7 @@ export function HiloGame() {
   const setHilo = useArenaStore((s) => s.setHilo);
   const apply = useArenaStore((s) => s.applyResult);
   const balance = useArenaStore((s) => s.balance);
+  const maxBet = useArenaStore((s) => s.maxBet);
   const [stake, setStake] = useState(100);
   const [pending, setPending] = useState(false);
   const [view, setView] = useState<HiloView | null>(open);
@@ -117,7 +118,7 @@ export function HiloGame() {
           </>
         ) : (
           <>
-            <SkBetAmount value={stake} onChange={setStake} disabled={pending} cap={Math.max(stake, balance)} />
+            <SkBetAmount value={stake} onChange={setStake} disabled={pending} cap={Math.min(maxBet, balance || maxBet)} />
             <SkPodium onClick={start} disabled={pending || stake > balance}>
               {pending ? "Shuffling…" : `Deal — ${formatSpark(stake)}`}
             </SkPodium>

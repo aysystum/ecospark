@@ -54,17 +54,6 @@ export function Sidebar() {
         </Link>
       </div>
 
-      <button
-        type="button"
-        onClick={toggle}
-        className="es-rail-toggle"
-        aria-label={collapsed ? "Expand the sidebar" : "Collapse the sidebar"}
-        aria-expanded={!collapsed}
-        title={`${collapsed ? "Expand" : "Collapse"} sidebar · [ `}
-      >
-        {collapsed ? <PanelLeftOpen className="size-3.5" aria-hidden /> : <PanelLeftClose className="size-3.5" aria-hidden />}
-      </button>
-
       <nav aria-label="App" className="es-rail-nav">
         {PRIMARY_NAV.map((item) => (
           <SideLink key={item.href} item={item} active={isActive(pathname, item.href)} />
@@ -74,6 +63,18 @@ export function Sidebar() {
           <SideLink key={item.href} item={item} active={isActive(pathname, item.href)} />
         ))}
       </nav>
+
+      <button
+        type="button"
+        onClick={toggle}
+        className="es-rail-toggle"
+        aria-label={collapsed ? "Expand the sidebar" : "Collapse the sidebar"}
+        aria-expanded={!collapsed}
+        title={`${collapsed ? "Expand" : "Collapse"} sidebar · [ `}
+      >
+        {collapsed ? <PanelLeftOpen className="size-3.5" aria-hidden /> : <PanelLeftClose className="size-3.5" aria-hidden />}
+        <span className="es-rail-toggle-label">{collapsed ? "Expand" : "Collapse"}</span>
+      </button>
     </aside>
   );
 }

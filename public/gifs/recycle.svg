@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" viewBox="-100 -100 200 200">
+<defs>
+ <radialGradient id="bg" cx="0.34" cy="0.28" r="0.85"><stop offset="0" stop-color="#8ee0a8" stop-opacity="0.95"/><stop offset="1" stop-color="#24512f" stop-opacity="0.6"/></radialGradient>
+</defs>
+<rect x="-100" y="-100" width="200" height="200" rx="34" fill="url(#bg)"/>
+<g transform="translate(0,6) scale(1.55)" fill="none" stroke="#06110b" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" opacity="0.9">
+ <animateTransform attributeName="transform" type="translate" values="0,6;0,0;0,6" dur="2.4s" repeatCount="indefinite" calcMode="spline" keySplines="0.4 0 0.2 1;0.4 0 0.2 1"/>
+ <path d="M0 -24 l20 34 h-40 Z M0 24 l-12 -20 h-16 Z M0 24 l12 -20 h16 Z"/>
+</g>
+</svg>

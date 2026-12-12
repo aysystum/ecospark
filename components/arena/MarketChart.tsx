@@ -20,8 +20,9 @@ import { cn } from "@/lib/cn";
 /**
  * A real candlestick terminal for one market.
  *
- * The tape is genuine exchange data from `/api/arena/market` (Yahoo Finance,
- * Coinbase for crypto), polled on a cadence that matches the timeframe, with
+ * The tape is genuine exchange data from the arena market feed (TradingView
+ * streaming quotes, Yahoo Finance candle history, Coinbase spot for crypto),
+ * polled on a cadence that matches the timeframe, with
  * volume underneath. Nothing is fabricated: when the venue is unreachable the
  * last good tape stays on screen and the badge says "stale" instead of the
  * chart inventing bars.

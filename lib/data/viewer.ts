@@ -65,13 +65,40 @@ export const getViewer = cache(async (): Promise<Viewer> => {
     streak_freezes: number;
     last_active_date: string | null;
     timezone: string;
-    equipped: { companion?: string } | null;
+    equipped: { companion?: string; frame?: string; banner?: string; nameplate?: string; title?: string } | null;
     onboarded_at: string | null;
     referral_code: string;
     home_lat: number | null;
     home_lon: number | null;
   };
   const companion = COMPANIONS.find((c) => c === p.equipped?.companion) ?? null;
+
+  // Resolve the equipped frame's palette. One row, and only when a frame is on:
+  // every avatar in the app paints this, so an equipped frame must not be
+  // limited to the profile page. Failure is non-fatal — the avatar falls back
+  // to the plain ring rather than breaking the shell.
+  let frame: Viewer["frame"] = null;
+  const frameId = p.equipped?.frame;
+  if (frameId) {
+    try {
+      const { data } = await supabase.from("reward_items").select("name, rarity, data").eq("id", frameId).maybeSingle();
+      const row = data as { name?: string; rarity?: string; data?: { colors?: unknown; style?: unknown } } | null;
+      const colors = Array.isArray(row?.data?.colors)
+        ? (row!.data!.colors as unknown[]).filter((c): c is string => typeof c === "string" && /^#[0-9a-f]{6}$/i.test(c)).slice(0, 4)
+        : [];
+      if (row) {
+        frame = {
+          name: row.name ?? undefined,
+          rarity: row.rarity ?? undefined,
+          style: typeof row.data?.style === "string" ? row.data.style : undefined,
+          colors: colors.length ? colors : ["#46f0a0", "#b8f56a"],
+        };
+      }
+    } catch {
+      frame = null;
+    }
+  }
+
   return {
     mode: "live",
     id: p.id,
@@ -93,6 +120,7 @@ export const getViewer = cache(async (): Promise<Viewer> => {
     onboarded: Boolean(p.onboarded_at),
     referralCode: p.referral_code,
     location: p.home_lat !== null && p.home_lon !== null ? { lat: Number(p.home_lat), lon: Number(p.home_lon) } : null,
+    frame,
   };
 });
 
@@ -105,6 +133,7 @@ type TemplateRow = {
   co2_grams: number | null;
   proof_type: TodayTask["proof"];
   proof_config?: { questions?: { q: string; options: string[] }[] } | null;
+  image_url?: string | null;
 };
 
 export function mapTask(t: {
@@ -113,7 +142,9 @@ export function mapTask(t: {
   is_daily_bonus: boolean;
   multiplier: number | string | null;
   expires_at: string;
+  review_note?: string | null;
   task_templates: TemplateRow | TemplateRow[] | null;
+  reviewed_at?: string | null;
 }): TodayTask {
   const tpl = (Array.isArray(t.task_templates) ? t.task_templates[0] : t.task_templates) as TemplateRow;
   const mult = Number(t.multiplier ?? 1) * (t.is_daily_bonus ? 1.5 : 1);
@@ -128,13 +159,16 @@ export function mapTask(t: {
     proof: tpl.proof_type,
     isDailyBonus: t.is_daily_bonus,
     state: t.state,
-    expiresAt: t.expires_at,
+    expiresAt: t.expires_at ?? null,
+    reviewNote: t.review_note ?? null,
+    approveNote: t.state === "verified" ? (t.review_note ?? null) : null,
+    imageUrl: tpl.image_url ?? null,
     quiz: tpl.proof_config?.questions,
   };
 }
 
 export const TASK_SELECT =
-  "id, state, is_daily_bonus, multiplier, expires_at, task_templates(title, description, category, difficulty, base_points, co2_grams, proof_type, proof_config)";
+  "id, state, is_daily_bonus, multiplier, expires_at, review_note, reviewed_at, task_templates(title, description, category, difficulty, base_points, co2_grams, proof_type, proof_config, image_url)";
 
 export async function getDashboard(): Promise<DashboardData> {
   if (isDemoMode) {

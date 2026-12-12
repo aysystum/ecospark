@@ -126,7 +126,9 @@ export function SkMinesPlan({
 }) {
   const toggle = (i: number) => {
     if (disabled) return;
-    setPicks(picks.includes(i) ? picks.filter((p) => p !== i) : picks.length >= 24 - mines ? picks : [...picks, i]);
+    // 25 tiles minus the mines are safe; pinning more than that is impossible.
+    const maxPicks = 25 - mines;
+    setPicks(picks.includes(i) ? picks.filter((p) => p !== i) : picks.length >= maxPicks ? picks : [...picks, i]);
   };
   return (
     <SkField
@@ -159,7 +161,7 @@ export function SkMinesPlan({
           disabled={disabled}
           onClick={() => {
             const pool = Array.from({ length: 25 }, (_, i) => i);
-            const count = picks.length || Math.max(1, Math.min(24 - mines, 3));
+            const count = picks.length || Math.max(1, Math.min(25 - mines, 3));
             const out: number[] = [];
             while (out.length < count) out.push(...pool.splice(Math.floor(Math.random() * pool.length), 1));
             setPicks(out);

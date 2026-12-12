@@ -194,15 +194,24 @@ ok((await one("select count(*)::int n from public.ledger_entries where user_id =
 
 // Self-declared proof → verified, streak, referral payout.
 await asSuper();
+// Pick deterministically, and never the template the photo-required assertion
+// below reuses: the fixture line has several checkbox tasks, so an unordered
+// `limit 1` could otherwise consume "standby-off" and leave that check with a
+// verified row (task_not_active instead of photo_required).
 const cb = await one(`select u.id from public.user_tasks u join public.task_templates t on t.id = u.template_id
-                      where u.user_id = $1 and t.proof_type in ('checkbox','none') limit 1`, [B]);
+                      where u.user_id = $1 and t.proof_type in ('checkbox','none')
+                        and u.state = 'active' and t.slug <> 'standby-off'
+                      order by u.id limit 1`, [B]);
 let cbId = cb?.id;
 if (!cbId) {
   cbId = (await one(`insert into public.user_tasks (user_id, template_id, assigned_on, expires_at)
-    select $1, id, public.local_today($1), now() + interval '6 hours' from public.task_templates where slug = 'standby-off' returning id`, [B])).id;
+    select $1, id, public.local_today($1), now() + interval '6 hours' from public.task_templates
+     where slug = 'cold-wash' returning id`, [B])).id;
 }
 await as(B);
-const ver = await one("select public.submit_task_proof($1, '{}') r", [cbId]);
+// Photo proofs are mandatory for every completion now — even self-declared
+// ones carry the evidence on file. The RPC only checks the path's folder.
+const ver = await one("select public.submit_task_proof($1, $2) r", [cbId, JSON.stringify({ proof_url: `${B}/standby-off.jpg` })]);
 ok(ver.r.outcome === "verified" && ver.r.streak === 1, `self-declared proof verifies, streak → 1 (+${ver.r.spark})`);
 await expectError(() => db.query("select public.submit_task_proof($1, '{}')", [cbId]), /task_not_active/, "a verified task cannot be resubmitted");
 await asSuper();
@@ -210,6 +219,11 @@ ok((await one("select balance::int b from public.wallets where user_id = $1", [A
 ok(!!(await one("select paid_at from public.pending_referrals where referee_id = $1", [B])).paid_at, "referral marked paid exactly once");
 const bBal = (await one("select balance::int b from public.wallets where user_id = $1", [B])).b;
 ok(bBal === 200 + ver.r.spark + 100, `referee balance = welcome + task + referral (${bBal})`);
+// Checkmark-only completion is gone: a checkbox task without a photo refuses.
+const cb2 = await (async () => { await asSuper(); return taskFor(B, "standby-off"); })();
+await as(B);
+await expectError(() => db.query("select public.submit_task_proof($1, '{}')", [cb2]), /photo_required/, "checkbox without a photo refuses");
+await asSuper();
 
 // Timer, quiz and photo proofs.
 // Reuse the row if the template was already among today's assignments.

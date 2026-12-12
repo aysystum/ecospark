@@ -30,30 +30,48 @@ export function timeAgo(iso: string | null): string {
   return new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric" });
 }
 
+/**
+ * Publisher CDNs commonly refuse a cross-site referrer, so a direct `<img>`
+ * renders as a broken slot even though the bytes are fetchable. Routing the
+ * thumbnail through our own proxy (which sends no referrer) makes it render,
+ * and the edge cache makes the second view free.
+ */
+export function proxiedImage(url: string | null | undefined): string | null {
+  if (!url) return null;
+  return `/api/news/image?src=${encodeURIComponent(url)}`;
+}
+
 export function NewsCard({ article, onOpen, featured = false }: { article: NewsArticle; onOpen: (article: NewsArticle) => void; featured?: boolean }) {
   // Which URL failed, not a boolean: a new story resets the state by simply
   // differing from the failed one, with no effect and no extra render.
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
-  const showImage = Boolean(article.image) && failedSrc !== article.image;
+  const thumb = proxiedImage(article.image);
+  const showImage = Boolean(thumb) && failedSrc !== thumb;
 
   return (
     <button
       type="button"
       onClick={() => onOpen(article)}
       className={cn(
-        "group relative flex w-full cursor-pointer overflow-hidden rounded-2xl border border-line bg-ink-2 text-left transition-colors duration-300 hover:border-accent/40",
-        featured && "rounded-3xl md:flex-row",
+        "group relative flex h-full w-full cursor-pointer flex-col overflow-hidden rounded-2xl border border-line bg-ink-2 text-left transition-colors duration-300 hover:border-accent/40",
+        featured && "rounded-3xl md:h-[300px] md:flex-row",
       )}
     >
       {/* Media: the publisher's photo, or a gradient block that never breaks */}
-      <div className={cn("relative shrink-0 overflow-hidden", featured ? "aspect-video md:aspect-auto md:w-[46%]" : "aspect-video")}>
+      <div
+        className={cn(
+          "relative w-full shrink-0 overflow-hidden bg-ink-3",
+          featured ? "aspect-[16/9] md:aspect-auto md:h-[300px] md:w-[44%]" : "aspect-[16/10]",
+        )}
+      >
         {showImage ? (
           // eslint-disable-next-line @next/next/no-img-element
           <img
-            src={article.image ?? ""}
+            src={thumb ?? ""}
             alt=""
             loading="lazy"
-            onError={() => setFailedSrc(article.image ?? "")}
+            referrerPolicy="no-referrer"
+            onError={() => setFailedSrc(thumb ?? "")}
             className="size-full object-cover transition-transform duration-500 ease-[var(--ease-out-expo)] group-hover:scale-[1.04]"
           />
         ) : (
@@ -77,12 +95,27 @@ export function NewsCard({ article, onOpen, featured = false }: { article: NewsA
             </>
           )}
         </div>
-        <span className={cn("mt-2 block font-display font-semibold leading-snug tracking-tight text-text-1", featured ? "text-lg md:text-2xl" : "text-sm")}>
+        <span
+          className={cn(
+            "mt-2 block font-display font-semibold leading-snug tracking-tight text-text-1",
+            featured ? "line-clamp-3 text-lg md:text-2xl" : "line-clamp-3 text-sm",
+          )}
+        >
           {article.title}
         </span>
-        <span className={cn("mt-2 block leading-relaxed text-text-3", featured ? "line-clamp-3 text-sm text-text-2" : "line-clamp-2 text-xs")}>
-          {article.description}
+        <span
+          className={cn(
+            "mt-2 block leading-relaxed text-text-3",
+            featured ? "line-clamp-3 min-h-[3.6rem] text-sm text-text-2" : "line-clamp-2 min-h-[2.2rem] text-xs",
+          )}
+        >
+          {article.description || "\u00A0"}
         </span>
+        {!featured && (
+          <span className="mt-auto inline-flex items-center gap-1 pt-3 text-[0.6875rem] font-semibold text-text-3 transition-colors group-hover:text-accent">
+            Read <ArrowRight className="size-3 transition-transform group-hover:translate-x-0.5" aria-hidden />
+          </span>
+        )}
         {featured && (
           <span className="mt-auto inline-flex items-center gap-1.5 pt-4 text-xs font-semibold text-accent">
             Open the reader <ArrowRight className="size-3.5 transition-transform duration-300 group-hover:translate-x-0.5" aria-hidden />

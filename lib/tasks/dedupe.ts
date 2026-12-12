@@ -17,6 +17,8 @@ export interface PoolTemplateRow {
   co2_grams: number;
   proof_type: string;
   proof_hint: string | null;
+  proof_config?: Record<string, unknown> | null;
+  cooldown_hours: number;
   origin: string;
   status: string;
   pool_seq: number;

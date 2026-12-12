@@ -119,7 +119,7 @@ export async function getPerpData(): Promise<PerpData> {
     openedAt: String(r.opened_at ?? ""),
     closedAt: r.closed_at == null ? null : String(r.closed_at),
     realisedPnl: r.realised_pnl == null ? null : Number(r.realised_pnl),
-    exitPrice: r.exit_price == null ? null : Number(r.mark_price),
+    exitPrice: r.exit_price == null ? null : Number(r.exit_price),
   });
 
   return {

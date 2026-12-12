@@ -5,6 +5,7 @@ import { motion, useReducedMotion } from "motion/react";
 import { BellOff, Check, MessageCircleOff, MessagesSquare, Pin, Plus, Search, Users, X } from "lucide-react";
 import { cn } from "@/lib/cn";
 import type { ConversationSummary } from "@/lib/data/messages";
+import { previewText } from "@/lib/messages/attachments";
 import { searchPeopleAction, startConversationAction, type PersonResult } from "@/app/(app)/messages/actions";
 import { formatTime } from "./MessageBubble";
 
@@ -25,9 +26,8 @@ export function sortConversations(list: ConversationSummary[]): ConversationSumm
 }
 
 /** HH:MM today, then Yesterday, weekday, date. */
-function railStamp(iso: string): string {
+function railStamp(iso: string, now: Date): string {
   const d = new Date(iso);
-  const now = new Date();
   const startOf = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
   const diffDays = Math.round((startOf(now) - startOf(d)) / 86_400_000);
   if (diffDays <= 0) return formatTime(iso);
@@ -36,6 +36,22 @@ function railStamp(iso: string): string {
   const opts: Intl.DateTimeFormatOptions = { month: "short", day: "numeric" };
   if (d.getFullYear() !== now.getFullYear()) opts.year = "numeric";
   return d.toLocaleDateString(undefined, opts);
+}
+
+/**
+ * Relative timestamps are browser-local and clock-dependent, which makes them
+ * a hydration landmine: the server's "now" and locale differ from the
+ * browser's, and React reports the text mismatch as error #418. Rendering the
+ * stamp only after mount keeps the first client paint identical to the server
+ * markup (a fixed-width placeholder) and then fills in the real value.
+ */
+function RailStamp({ iso }: { iso: string }) {
+  const [stamp, setStamp] = useState<string | null>(null);
+  useEffect(() => {
+    const id = window.setTimeout(() => setStamp(railStamp(iso, new Date())), 0);
+    return () => window.clearTimeout(id);
+  }, [iso]);
+  return <span className="tabular shrink-0 text-[0.625rem] text-text-3">{stamp ?? "…"}</span>;
 }
 
 export function ConversationRail({
@@ -185,7 +201,7 @@ function RailRow({
             {conversation.pinned && <PinGlyph />}
             {conversation.muted && <BellGlyph />}
             {conversation.lastMessage && (
-              <span className="tabular shrink-0 text-[0.625rem] text-text-3">{railStamp(conversation.lastMessage.createdAt)}</span>
+              <RailStamp iso={conversation.lastMessage.createdAt} />
             )}
           </span>
           <span className="mt-0.5 flex items-center gap-1.5">
@@ -193,7 +209,7 @@ function RailRow({
               {conversation.isRequest
                 ? "wants to message you"
                 : conversation.lastMessage
-                  ? `${conversation.lastMessage.mine ? "You: " : ""}${conversation.lastMessage.body ?? "Message deleted"}`
+                  ? `${conversation.lastMessage.mine ? "You: " : ""}${previewText(conversation.lastMessage.body, conversation.lastMessage.attachmentType, false)}`
                   : "Say hello"}
             </span>
             {unread && <span aria-label={`${conversation.unread} unread`} className="size-2 shrink-0 rounded-full bg-accent" />}
@@ -233,7 +249,7 @@ function RequestRow({
         <span className="min-w-0 flex-1">
           <span className="block truncate text-sm font-semibold text-text-1">{conversation.title}</span>
           <span className="block truncate text-xs text-text-3">
-            {conversation.lastMessage ? (conversation.lastMessage.body ?? "Message deleted") : "wants to message you"}
+            {conversation.lastMessage ? previewText(conversation.lastMessage.body, conversation.lastMessage.attachmentType, false) : "wants to message you"}
           </span>
         </span>
       </button>

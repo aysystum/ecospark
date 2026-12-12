@@ -159,11 +159,16 @@ export default async function social({ db, ok, expectError, as, asSuper, one }) 
   await db.query("select public.leave_guild()");
   ok(!(await one("select public.get_my_conversations() c")).c.some((c) => c.id === mine.channel_id), "leaving a Grove leaves its channel");
 
-  // ── Duels: stakes lock, then release ───────────────────────────────────
+  // ── Duels: stakes lock, then release on the first verified task ────────
   console.log("  duels");
   await asSuper();
   await grant(Bo, 3000, "soc-test:bo:1");
   await grant(Cy, 3000, "soc-test:cy:1");
+  await grant(Dee, 3000, "soc-test:dee:1");
+  // tier is derived from lifetime faucet points on every credit, so the
+  // lifetime total is what lifts them: Seedlings (tier 0) duel for bragging
+  // rights only, and these three move real stakes (Grove, cap 2000).
+  await db.query("update public.profiles set lifetime_points = 6000, tier = 2 where id = any($1::uuid[])", [[Bo, Cy, Dee]]);
   await as(Bo);
   await expectError(() => db.query("select public.create_duel($1, 'energy', 168, 100, null)", [Cy]), /duel_requires_follow/, "direct duels go to people you follow");
   await db.query("insert into public.follows (follower_id, following_id) values ($1, $2)", [Bo, Cy]);
@@ -179,25 +184,161 @@ export default async function social({ db, ok, expectError, as, asSuper, one }) 
   ok(cy1.b === cy0.b - 500 && cy1.l === cy0.l + 500, "accepting locks the opponent's matching stake");
   await expectError(() => db.query("select public.settle_duel($1)", [duel.id]), /duel_not_finished/, "a running duel cannot be settled early");
 
-  // Cy verifies an energy task inside the window, then the window closes.
+  // Cy verifies an energy task inside the window: the duel settles there and
+  // then, in the same transaction — no wait for ends_at.
   await asSuper();
   const t = (await one(`insert into public.user_tasks (user_id, template_id, assigned_on, expires_at)
-    select $1, id, public.local_today($1), now() + interval '6 hours' from public.task_templates where slug = 'thermostat-one-degree' returning id`, [Cy])).id;
+    select $1, id, public.local_today($1), now() + interval '6 hours' from public.task_templates where slug = 'thermostat-one-degree'
+    on conflict (user_id, template_id, assigned_on) do update set expires_at = excluded.expires_at, state = 'active'
+    returning id`, [Cy])).id;
   await as(Cy);
-  await db.query("select public.submit_task_proof($1, '{}')", [t]);
-  await asSuper();
-  await db.query("update public.duels set starts_at = now() - interval '25 hours', ends_at = now() - interval '1 minute' where id = $1", [duel.id]);
-  await db.query("update public.user_tasks set submitted_at = now() - interval '2 hours', resolved_at = now() - interval '2 hours' where id = $1", [t]);
+  // Photo proofs are mandatory; the thermostat is an energy checkbox task.
+  await db.query("select public.submit_task_proof($1, $2)", [t, JSON.stringify({ proof_url: `${Cy}/thermostat.jpg` })]);
   const cyMid = await wallet(Cy);
-  const boMid = await wallet(Bo);
-  await as(Bo);
-  const settled = (await one("select public.settle_duel($1) r", [duel.id])).r;
-  ok(settled.duel.state === "settled" && settled.duel.winner_id === Cy, "the higher verified score wins the duel");
+  const cyTaskPay = (await one("select amount::int a from public.ledger_entries where ref_id = $1 and reason = 'task_verified'", [t])).a;
   await asSuper();
-  const cy2 = await wallet(Cy);
-  const bo2 = await wallet(Bo);
-  ok(cy2.l === cyMid.l - 500 && bo2.l === boMid.l - 500, "settlement releases both locked stakes");
-  ok(cy2.b === cyMid.b + 950 && bo2.b === boMid.b, "the winner takes the pot minus the 5% rake; the loser's stake is spent");
+  const boMid = await wallet(Bo);
+  const instant = await one("select state, winner_id, payout::int payout, settled_at from public.duels where id = $1", [duel.id]);
+  ok(instant.state === "settled" && instant.winner_id === Cy && instant.settled_at, "the first verified task settles the duel on the spot");
+  ok(cyMid.l === cy1.l - 500 && boMid.l === bo1.l - 500, "the instant win releases both locked stakes");
+  ok(cyMid.b === cy1.b + cyTaskPay + 950 && boMid.b === bo0.b - 500 && boMid.l === bo1.l - 500, "the first finisher takes the pot minus the 5% rake; the rival's stake is spent");
+  ok(instant.payout === 950, "the settled duel records the winner's payout");
+
+  // The same proof again cannot pay twice: verification refuses, and a repeat
+  // claim outside the state guard pays nothing.
+  await expectError(() => db.query("select public.verify_user_task($1, '{}')", [t]), /task_not_verifiable/, "a task cannot be verified twice");
+  const cyAfter = await wallet(Cy);
+  ok((await one("select public.duel_claim($1, $2) r", [duel.id, Cy])).r == null, "a second claim on a settled duel awards nothing");
+  ok((await wallet(Cy)).b === cyAfter.b && (await wallet(Cy)).l === cyAfter.l, "the losing claim moves no Spark");
+
+  // The loser finishing after the winner: the duel is already settled, so
+  // the verification pays the task but pays no second pot.
+  const boTask = (await one(`insert into public.user_tasks (user_id, template_id, assigned_on, expires_at)
+    select $1, id, public.local_today($1), now() + interval '6 hours' from public.task_templates where slug = 'thermostat-one-degree'
+    on conflict (user_id, template_id, assigned_on) do update set expires_at = excluded.expires_at, state = 'active'
+    returning id`, [Bo])).id;
+  await as(Bo);
+  await db.query("select public.submit_task_proof($1, $2)", [boTask, JSON.stringify({ proof_url: `${Bo}/thermostat.jpg` })]);
+  await asSuper();
+  const boAfter = await wallet(Bo);
+  const boTaskPay = (await one("select amount::int a from public.ledger_entries where ref_id = $1 and reason = 'task_verified'", [boTask])).a;
+  ok((await one("select count(*)::int n from public.ledger_entries where ref_id = $1 and idempotency_key like '%:win'", [duel.id])).n === 1, "only one settlement ever pays a duel out");
+  ok(boAfter.l === boMid.l && boAfter.b === boMid.b + boTaskPay, "the second finisher's task pays the task, not the duel");
+
+  // A window that closes with nobody finished still goes to the higher score:
+  // Cy verified the thermostat inside the window, Bo verified nothing.
+  await asSuper();
+  await db.query("update public.user_tasks set submitted_at = now() - interval '2 hours', resolved_at = now() - interval '2 hours' where id = $1", [t]);
+  await as(Bo);
+  const duel2 = (await one("select public.create_duel($1, 'energy', 24, 0, null) d", [Cy])).d;
+  await as(Cy);
+  await db.query("select public.accept_duel($1)", [duel2.id]);
+  await asSuper();
+  await db.query("update public.duels set starts_at = now() - interval '25 hours', ends_at = now() - interval '1 minute' where id = $1", [duel2.id]);
+  const dueRow = await db.query("select public.duel_settle_due(null::uuid, 50) n");
+  const due = dueRow.rows[0].n;
+  ok(due >= 1 && (await one("select state from public.duels where id = $1", [duel2.id])).state === "settled", "a past-due duel settles on the deadline sweep");
+  ok((await one("select winner_id from public.duels where id = $1", [duel2.id])).winner_id === Cy, "with no finisher, the higher verified score still wins");
+
+  // Lazy settlement on read: a closed duel is paid when the board is loaded.
+  await as(Bo);
+  const duel3 = (await one("select public.create_duel($1, 'energy', 24, 0, null) d", [Cy])).d;
+  await as(Cy);
+  await db.query("select public.accept_duel($1)", [duel3.id]);
+  await asSuper();
+  await db.query("update public.duels set starts_at = now() - interval '25 hours', ends_at = now() - interval '1 minute' where id = $1", [duel3.id]);
+  await as(Bo);
+  const board = (await one("select public.get_duels() d")).d;
+  ok(board.mine.find((d) => d.id === duel3.id)?.state === "settled", "loading the board settles a past-due duel on read");
+
+  // ── The lobby: post a custom duel, find it, take it ────────────────────
+  console.log("  duel lobby");
+  await as(Dee);
+  await expectError(
+    () => db.query("select public.create_lobby_duel('Sort', 'too short', 'sorting', 2, null::public.task_category, 6, 200, null)"),
+    /duel_objective_invalid/,
+    "a lobby duel needs a real objective",
+  );
+  await expectError(
+    () => db.query("select public.create_lobby_duel('Sorting sprint', 'Sort the whole kitchen bin correctly.', 'Sort!!', 2, null::public.task_category, 6, 200, null)"),
+    /duel_skill_invalid/,
+    "skill tags are lowercase slugs",
+  );
+  await expectError(
+    () => db.query("select public.create_lobby_duel('Sorting sprint', 'Sort the whole kitchen bin correctly.', 'sorting', 2, null, 12, 200, null)"),
+    /invalid_duration/,
+    "windows come from the allowed set",
+  );
+  const dee0b = await wallet(Dee);
+  const lobbyDuel = (await one(
+    "select public.create_lobby_duel('Sorting sprint', 'Sort the whole kitchen bin correctly.', 'sorting', 2, 'waste'::public.task_category, 6, 200, 'Photos or it never happened') d",
+  )).d;
+  const dee1b = await wallet(Dee);
+  ok(dee1b.b === dee0b.b - 200 && dee1b.l === dee0b.l + 200, "posting a lobby duel locks the poster's stake");
+  const lobbyRow = await one(
+    "select is_public, title, objective, skill, difficulty::int difficulty, state, opponent_id, ends_at from public.duels where id = $1",
+    [lobbyDuel.id],
+  );
+  ok(lobbyRow.is_public && lobbyRow.title === "Sorting sprint" && lobbyRow.skill === "sorting" && lobbyRow.difficulty === 2, "the lobby duel keeps its title, skill and difficulty");
+  ok(lobbyRow.state === "pending" && lobbyRow.opponent_id === null && lobbyRow.ends_at === null, "a lobby post waits with no clock running");
+
+  await as(Bo);
+  const lobby = (await one("select public.get_duel_lobby(20) l")).l;
+  ok(lobby.some((d) => d.id === lobbyDuel.id && d.title === "Sorting sprint" && d.role === "open"), "the challenge appears in other members' lobby");
+  ok((await one("select public.get_duels() d")).d.open.some((d) => d.id === lobbyDuel.id), "the challenge also rides the board's open list");
+  await as(Bo);
+  const bo5 = await wallet(Bo);
+  await db.query("select public.accept_duel($1)", [lobbyDuel.id]);
+  const bo6 = await wallet(Bo);
+  ok(bo6.b === bo5.b - 200 && bo6.l === bo5.l + 200, "accepting a lobby duel locks the taker's matching stake");
+  const running = await one("select state, opponent_id, starts_at, ends_at, duration_hours from public.duels where id = $1", [lobbyDuel.id]);
+  ok(running.state === "active" && running.opponent_id === Bo && running.starts_at && running.ends_at, "accepting starts the clock");
+  ok(Math.round((Date.parse(running.ends_at) - Date.parse(running.starts_at)) / 36e5) === running.duration_hours, "the window is the poster's chosen duration");
+
+  // A category-less skilled duel takes any verified task; the first finisher wins.
+  await as(Dee);
+  const anyDuel = (await one(
+    "select public.create_lobby_duel('Any green act', 'Any single verified task counts — first to finish takes it.', 'open', 1, null::public.task_category, 1, 0, null) d",
+  )).d;
+  await as(Cy);
+  await db.query("select public.accept_duel($1)", [anyDuel.id]);
+  await asSuper();
+  const waterTask = (await one(`insert into public.user_tasks (user_id, template_id, assigned_on, expires_at)
+    select $1, id, public.local_today($1) - 1, now() + interval '6 hours' from public.task_templates where slug = 'teach-a-fact'
+    on conflict (user_id, template_id, assigned_on) do update set expires_at = excluded.expires_at, state = 'active'
+    returning id`, [Dee])).id;
+  await as(Dee);
+  await db.query("select public.submit_task_proof($1, $2)", [waterTask, JSON.stringify({ proof_url: `${Dee}/teach.jpg` })]);
+  const anyRow = await one("select state, winner_id from public.duels where id = $1", [anyDuel.id]);
+  ok(anyRow.state === "settled" && anyRow.winner_id === Dee, "a category-less duel settles on any verified task");
+
+  // Two takers, one duel: the second accept fails and its lock rolls back.
+  await as(Bo);
+  const contested = (await one(
+    "select public.create_lobby_duel('Last one standing', 'First to verify a waste task wins it outright.', 'waste', 2, 'waste'::public.task_category, 6, 100, null) d",
+  )).d;
+  await as(Cy);
+  await db.query("select public.accept_duel($1)", [contested.id]);
+  await as(Bo);
+  const boBeforeLost = await wallet(Bo);
+  await expectError(() => db.query("select public.accept_duel($1)", [contested.id]), /duel_not_found/, "a duel already taken cannot be accepted twice");
+  const boAfterLost = await wallet(Bo);
+  ok(boAfterLost.b === boBeforeLost.b && boAfterLost.l === boBeforeLost.l, "the losing taker's stake never leaves their wallet");
+
+  // Blocked members never see each other's posts.
+  await as(Bo);
+  const hidden = (await one("select public.create_lobby_duel('Hidden brief', 'Only friends of the poster should ever see this.', 'hidden', 1, null::public.task_category, 6, 0, null) d")).d;
+  await asSuper();
+  await as(Bo);
+  await db.query("select public.block_user($1)", [Dee]);
+  await as(Dee);
+  ok(!(await one("select public.get_duel_lobby(20) l")).l.some((d) => d.id === hidden.id), "a blocked member's challenge stays out of the lobby");
+  ok((await one("select count(*)::int n from public.duels where id = $1", [hidden.id])).n === 0, "the read policy hides the blocked challenge row too");
+  await as(Bo);
+  await db.query("select public.unblock_user($1)", [Dee]);
+  await db.query("select public.cancel_duel($1)", [hidden.id]);
+
+  // Ordinary pending/direct duels are unaffected by the lobby flag.
   await as(Bo);
   const open = (await one("select public.create_duel(null, null, 72, 200, null) d")).d;
   const bo3 = await wallet(Bo);

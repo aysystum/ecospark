@@ -30,7 +30,7 @@ export default async function learn({ db, ok, expectError, as, asSuper, one }) {
   };
 
   // Content landed from the generated migration.
-  ok((await one("select count(*)::int n from public.courses")).n === 11, "eleven courses across eight paths");
+  ok((await one("select count(*)::int n from public.courses")).n === 15, "fifteen courses across eight paths");
   ok((await one("select count(*)::int n from public.quizzes z join public.courses c on c.id = z.course_id where jsonb_array_length(z.questions) <> 5")).n === 0, "every course quiz has five questions");
   ok((await one("select count(*)::int n from public.task_templates where requires_course is not null")).n >= 8, "advanced task templates are gated on courses");
 

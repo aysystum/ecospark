@@ -122,24 +122,35 @@
   display: none;
 }
 
-/* Edge handle: a small tab straddling the rail's right border. */
+/* The collapse handle lives in the rail's foot: a normal flex child after the
+   nav, so it can never overlap the last destination no matter how long the
+   nav gets. Bottom-left of the rail — never bottom-right, which belongs to
+   the agent launcher. */
 .es-rail-toggle {
-  position: absolute;
-  top: 78px;
-  right: -11px;
-  z-index: 30;
-  display: grid;
-  place-items: center;
-  width: 22px;
-  height: 22px;
-  border-radius: 50%;
-  border: 1px solid var(--line-strong);
-  background: color-mix(in oklab, var(--ink-2) 88%, transparent);
+  position: static;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  height: 32px;
+  padding: 0 9px;
+  width: 100%;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: color-mix(in oklab, var(--ink-2) 72%, transparent);
   color: var(--text-3);
-  box-shadow: 0 4px 12px -6px rgb(0 0 0 / 0.9), inset 0 1px 0 rgb(255 255 255 / 0.08);
-  backdrop-filter: blur(10px);
-  opacity: 0.55;
-  transition: opacity 0.2s, color 0.2s, transform 0.24s var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), background 0.2s;
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.04);
+  opacity: 0.72;
+  transition: opacity 0.2s, color 0.2s, background 0.2s, border-color 0.2s, transform 0.24s var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
+}
+
+/* Compact rail: the handle shrinks to its icon, centred. */
+.es-rail[data-collapsed="1"] .es-rail-toggle {
+  width: 32px;
+  margin-inline: auto;
+  padding: 0;
+  justify-content: center;
 }
 
 .es-rail:hover .es-rail-toggle,
@@ -149,12 +160,24 @@
 
 .es-rail-toggle:hover {
   color: var(--text-1);
+  border-color: var(--line-strong);
   background: color-mix(in oklab, var(--ink-3) 92%, transparent);
-  transform: scale(1.08);
 }
 
 .es-rail-toggle:active {
-  transform: scale(0.96);
+  transform: scale(0.97);
+}
+
+/* The handle's label is only there when there is room for it. */
+.es-rail-toggle-label {
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+
+.es-rail[data-collapsed="1"] .es-rail-toggle-label {
+  display: none;
 }
 
 /* Labels must never wrap mid-transition. */

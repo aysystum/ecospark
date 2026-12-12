@@ -6,6 +6,20 @@ import { isFaucetReason, type LedgerReason } from "@/lib/economy/ledger";
 import { isDemoMode } from "@/lib/env";
 import { getServerSupabase } from "@/lib/supabase/server";
 import { LeaderboardView, type BoardRow, type Board } from "@/components/leaderboard/LeaderboardView";
+
+/** Demo fixtures carry faces so the podium reads like the live board. */
+const DEMO_FACE: Record<string, string> = {
+  greenling: "https://i.pravatar.cc/160?img=45",
+  fernweh: "https://i.pravatar.cc/160?img=12",
+  tideline: "https://i.pravatar.cc/160?img=32",
+  solarray: "https://i.pravatar.cc/160?img=68",
+  solarpunk: "https://i.pravatar.cc/160?img=15",
+  mossy: "https://i.pravatar.cc/160?img=47",
+  riverkeeper: "https://i.pravatar.cc/160?img=59",
+  canopy_kid: "https://i.pravatar.cc/160?img=13",
+  hortense: "https://i.pravatar.cc/160?img=26",
+  riya_grows: "https://i.pravatar.cc/160?img=44",
+};
 import { Skeleton } from "@/components/ui/Skeleton";
 
 /** Per-request route: render on demand rather than blocking the prerender. */
@@ -56,15 +70,35 @@ async function loadLiveBoards(): Promise<Record<string, Board> | null> {
   if (weekly.error || streak.error || alltime.error) return null;
   const map = (rows: unknown[] | null): BoardRow[] =>
     (rows ?? []).map((r) => {
-      const row = r as { rank: number; username: string; display_name: string; score: number; is_viewer: boolean };
-      return { rank: Number(row.rank), username: row.username, displayName: row.display_name ?? row.username, score: Number(row.score), isViewer: !!row.is_viewer };
+      const row = r as {
+        rank: number;
+        username: string;
+        display_name: string;
+        avatar_url: string | null;
+        score: number;
+        secondary: number | null;
+        title: string | null;
+        frame: { rarity?: string } | null;
+        is_viewer: boolean;
+      };
+      return {
+        rank: Number(row.rank),
+        username: row.username,
+        displayName: row.display_name ?? row.username,
+        avatarUrl: row.avatar_url ?? null,
+        title: row.title ?? null,
+        frameRarity: row.frame?.rarity ?? null,
+        secondary: row.secondary === null || row.secondary === undefined ? null : Number(row.secondary),
+        score: Number(row.score),
+        isViewer: !!row.is_viewer,
+      };
     });
   const endsAt = (() => {
     const w = (window.data ?? null) as { ends_at?: string } | null;
     return w?.ends_at ?? nextSundayClose().toISOString();
   })();
   const groveRows: BoardRow[] = ((groves.data ?? []) as { rank: number; slug: string; name: string; weekly_points: number; is_mine: boolean }[]).map((g) => {
-    return { rank: Number(g.rank), username: g.slug, displayName: g.name, score: Number(g.weekly_points), isViewer: !!g.is_mine };
+    return { rank: Number(g.rank), username: g.slug, displayName: g.name, score: Number(g.weekly_points), isViewer: !!g.is_mine, isGrove: true };
   });
   return {
     weekly: { rows: map(weekly.data), unit: "Spark this week", endsAt },

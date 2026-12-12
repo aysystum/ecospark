@@ -125,8 +125,8 @@ function FrameArt({ id, art, className, still }: Props) {
             {[0, 120, 240].map((a) => (
               <circle
                 key={a}
-                cx={60 + 46 * Math.cos((a * Math.PI) / 180)}
-                cy={60 + 46 * Math.sin((a * Math.PI) / 180)}
+                cx={r3(60 + 46 * Math.cos((a * Math.PI) / 180))}
+                cy={r3(60 + 46 * Math.sin((a * Math.PI) / 180))}
                 r="1.5"
                 fill={light}
                 opacity="0.9"
@@ -139,11 +139,19 @@ function FrameArt({ id, art, className, still }: Props) {
   );
 }
 
+/**
+ * Trig coordinates are rounded before they reach an SVG attribute. Node and
+ * the browser can disagree in the last binary digit for the same Math.sin
+ * call (…8416 vs …8417), and React treats that string difference as a
+ * hydration mismatch — so every derived coordinate is pinned to 3dp.
+ */
+const r3 = (v: number) => Math.round(v * 1000) / 1000;
+
 function Ornaments({ design, deep, mid, light }: { design: ArtDesign; deep: string; mid: string; light: string }) {
   const petals = (n: number, rx: number, ry: number) =>
     Array.from({ length: n }, (_, i) => {
       const a = (i / n) * Math.PI * 2 - Math.PI / 2;
-      return { a, x: 60 + rx * Math.cos(a), y: 60 + ry * Math.sin(a) };
+      return { a: r3(a), x: r3(60 + rx * Math.cos(a)), y: r3(60 + ry * Math.sin(a)) };
     });
 
   switch (design) {
@@ -239,10 +247,10 @@ function Ornaments({ design, deep, mid, light }: { design: ArtDesign; deep: stri
             return (
               <line
                 key={i}
-                x1={60 + r1 * Math.cos(a)}
-                y1={60 + r1 * Math.sin(a)}
-                x2={60 + r2 * Math.cos(a)}
-                y2={60 + r2 * Math.sin(a)}
+                x1={r3(60 + r1 * Math.cos(a))}
+                y1={r3(60 + r1 * Math.sin(a))}
+                x2={r3(60 + r2 * Math.cos(a))}
+                y2={r3(60 + r2 * Math.sin(a))}
                 stroke={long ? light : mid}
                 strokeWidth={long ? 1.5 : 0.7}
                 opacity={long ? 0.95 : 0.5}
@@ -261,8 +269,8 @@ function Ornaments({ design, deep, mid, light }: { design: ArtDesign; deep: stri
               {Array.from({ length: 7 }, (_, i) => {
                 const t = i / 6;
                 const a = -Math.PI * 0.86 + t * Math.PI * 0.72;
-                const x = 60 + 45 * Math.cos(a);
-                const y = 60 + 45 * Math.sin(a);
+                const x = r3(60 + 45 * Math.cos(a));
+                const y = r3(60 + 45 * Math.sin(a));
                 return (
                   <ellipse
                     key={i}

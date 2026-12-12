@@ -33,14 +33,56 @@ export function GlobePanel({ location, mode, overlay }: { location: { lat: numbe
   const [pulses, setPulses] = useState<Pulse[]>([]);
 
   useEffect(() => {
-    if (mode !== "demo") return; // live pulses: Broadcast channel, Phase 4
-    let n = 0;
-    const id = window.setInterval(() => {
-      const [lat, lon] = pick();
-      const p: Pulse = { id: `sim-${n++}`, lat, lon, at: Date.now(), color: PALETTE[n % PALETTE.length] };
-      setPulses((xs) => [...xs.slice(-40), p]);
-    }, 900);
-    return () => window.clearInterval(id);
+    if (mode === "demo") {
+      // Demo fixtures: plausible activity, clearly simulated by the card header.
+      let n = 0;
+      const id = window.setInterval(() => {
+        const [lat, lon] = pick();
+        const p: Pulse = { id: `sim-${n++}`, lat, lon, at: Date.now(), color: PALETTE[n % PALETTE.length] };
+        setPulses((xs) => [...xs.slice(-40), p]);
+      }, 900);
+      return () => window.clearInterval(id);
+    }
+
+    // Live: pull the coarse feed and light every spark that arrived since the
+    // last poll. Each spark keeps its own timestamp, so a re-poll replays
+    // nothing and the globe only ever gains lights.
+    let alive = true;
+    const seen = new Set<string>();
+    async function poll() {
+      try {
+        const res = await fetch("/api/sparks", { cache: "no-store" });
+        if (!res.ok) return;
+        const body = (await res.json()) as { sparks?: { lat: number; lon: number; kind: string; ageSeconds: number }[] };
+        if (!alive || !body.sparks) return;
+        const fresh: Pulse[] = [];
+        for (const s of body.sparks) {
+          // A spark's identity is its point + its age; both move together, so
+          // two different people at the same city still both light up only if
+          // their ages differ, which is what we want for a replays-free feed.
+          const key = `${s.lat}:${s.lon}:${s.ageSeconds}:${s.kind}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          fresh.push({
+            id: key,
+            lat: s.lat,
+            lon: s.lon,
+            at: Date.now() - s.ageSeconds * 1000,
+            color: s.kind === "duel" ? "#ffc24b" : PALETTE[Math.abs(hashish(key)) % PALETTE.length],
+          });
+        }
+        if (fresh.length) setPulses((xs) => [...xs.slice(-160), ...fresh]);
+      } catch {
+        // A dropped poll is not an error worth surfacing: the next one catches up.
+      }
+    }
+
+    void poll();
+    const timer = window.setInterval(poll, 12_000);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+    };
   }, [mode]);
 
   return (
@@ -48,4 +90,11 @@ export function GlobePanel({ location, mode, overlay }: { location: { lat: numbe
       <GlobeLazy variant="card" userLocation={location} pulses={pulses} explorable overlay={overlay} radius={20} />
     </div>
   );
+}
+
+/** Small deterministic hash so a given point keeps its colour across polls. */
+function hashish(s: string): number {
+  let h = 0;
+  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0;
+  return h;
 }

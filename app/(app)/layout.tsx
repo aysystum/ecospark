@@ -4,6 +4,7 @@ import { MobileNav, Sidebar } from "@/components/shell/Sidebar";
 import { StreakRiskBanner } from "@/components/shell/StreakRiskBanner";
 import { TopBar, TopBarSkeleton } from "@/components/shell/TopBar";
 import { getUnreadCount, getViewer } from "@/lib/data/viewer";
+import { PageViewTracker } from "@/components/shell/PageViewTracker";
 
 /**
  * Authenticated shell. The chrome (rail, tab bar, dock) prerenders into the
@@ -24,6 +25,7 @@ export default function AppLayout({ children }: LayoutProps<"/">) {
       </div>
       <MobileNav />
       <AgentDock />
+      <PageViewTracker />
     </div>
   );
 }

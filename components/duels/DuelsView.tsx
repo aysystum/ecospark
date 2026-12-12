@@ -3,10 +3,11 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { AnimatePresence, motion } from "motion/react";
-import { Check, Hourglass, ListChecks, Swords, Timer, Trophy, Users, X } from "lucide-react";
+import { Check, Hourglass, ListChecks, Plus, Swords, Timer, Trophy, Users, X } from "lucide-react";
 import { acceptDuelAction, cancelDuelAction, createDuelAction, syncDuelsAction, type DuelActionResult, type DuelsPageData, type DuelView } from "@/app/(app)/duels/actions";
 import type { DuelCategory, DuelDuration } from "@/lib/duels/demo";
 import { useViewerStore } from "@/components/shell/viewerStore";
+import { CreateDuelSheet } from "@/components/duels/CreateDuelSheet";
 import { SkillDuels } from "@/components/duels/skill/SkillDuels";
 import { Button } from "@/components/ui/Button";
 import { SparkIcon } from "@/components/ui/SparkIcon";
@@ -39,6 +40,7 @@ const DURATIONS: { id: DuelDuration; label: string; hint: string }[] = [
 
 export function DuelsView({ initial }: { initial: DuelsPageData }) {
   const [data, setData] = useState(initial);
+  const [composing, setComposing] = useState(false);
   // useNow is null until hydration; the countdowns just start from zero.
   const now = useNow(1000) ?? 0;
   const applyWallet = useViewerStore((s) => s.applyWallet);
@@ -73,10 +75,13 @@ export function DuelsView({ initial }: { initial: DuelsPageData }) {
               <p className="text-xs text-text-3">Both sides stake Spark · the higher verified score takes the pot, minus 5%.</p>
             </div>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <RecordPill label="Won" value={record.won} tone="up" />
             <RecordPill label="Lost" value={record.lost} tone="down" />
             <RecordPill label="Tied" value={record.tie} tone="flat" />
+            <Button onClick={() => setComposing(true)} className="ml-1 font-semibold">
+              <Plus className="size-4" aria-hidden /> Create duel
+            </Button>
           </div>
         </div>
       </div>
@@ -137,6 +142,20 @@ export function DuelsView({ initial }: { initial: DuelsPageData }) {
         ))}
         {data.history.length === 0 && <Empty text="Nothing settled yet. Your record starts at the first whistle." />}
       </Section>
+
+      <AnimatePresence>
+        {composing && (
+          <CreateDuelSheet
+            live={data.mode === "live"}
+            balance={data.balance.balance}
+            onClose={() => setComposing(false)}
+            onCreated={(r) => {
+              setData((cur) => pageOf(r, cur));
+              if (r.balance) applyWallet(r.balance);
+            }}
+          />
+        )}
+      </AnimatePresence>
     </div>
   );
 }
@@ -302,9 +321,13 @@ function DuelCard({ duel, now }: { duel: DuelView; now: number }) {
         <div className="flex items-center gap-2.5">
           <span className="size-2.5 rounded-full" style={{ background: catColor, boxShadow: `0 0 10px ${catColor}66` }} aria-hidden />
           <div>
-            <p className="text-sm font-semibold capitalize text-text-1">{duel.category === "any" ? "Anything goes" : duel.category}</p>
+            <p className="text-sm font-semibold text-text-1">
+              {duel.title ?? (duel.category === "any" ? "Anything goes" : <span className="capitalize">{duel.category}</span>)}
+            </p>
             <p className="tabular text-[0.625rem] text-text-3">
-              {duel.stake === 0 ? "refunded" : <>pot {formatSpark(duel.pot)} · stake {formatSpark(duel.stake)}</>}
+              {duel.isPublic && duel.skill && <span className="mr-1.5 capitalize">{duel.skill.replace(/-/g, " ")} ·</span>}
+              {duel.stake === 0 ? "bragging rights" : <>pot {formatSpark(duel.pot)} · stake {formatSpark(duel.stake)}</>}
+              {settled && duel.settledBy === "finish" && <span className="ml-1.5 text-accent">· settled on first finish</span>}
             </p>
           </div>
         </div>
@@ -342,6 +365,11 @@ function DuelCard({ duel, now }: { duel: DuelView; now: number }) {
           <motion.div className="bg-accent" animate={{ width: `${myShare}%` }} transition={{ type: "spring", stiffness: 120, damping: 22 }} />
           <div className="flex-1 bg-text-3/30" />
         </div>
+        {duel.objective && (
+          <p className="mt-2 rounded-xl border border-line bg-ink-2/60 px-3 py-2 text-[0.6875rem] leading-relaxed text-text-2">
+            <span className="font-semibold text-text-1">Objective.</span> {duel.objective}
+          </p>
+        )}
         {rival && !settled && (
           <p className="mt-2 text-[0.625rem] text-text-3">
             {rival.displayName} · @{rival.username} — {rival.blurb} Their pace is estimated; yours is real.
@@ -381,7 +409,9 @@ function LobbyCard({ duel, onAccept, onCancel }: { duel: DuelView; onAccept: () 
         <div className="flex items-center gap-2.5">
           <span className="size-2.5 rounded-full" style={{ background: catColor, boxShadow: `0 0 10px ${catColor}66` }} aria-hidden />
           <div>
-            <p className="text-sm font-semibold capitalize text-text-1">{duel.category === "any" ? "Anything goes" : duel.category}</p>
+            <p className="text-sm font-semibold text-text-1">
+              {duel.title ?? (duel.category === "any" ? "Anything goes" : <span className="capitalize">{duel.category}</span>)}
+            </p>
             <p className="tabular text-[0.625rem] text-text-3">
               {poster ? (
                 <>
@@ -408,6 +438,11 @@ function LobbyCard({ duel, onAccept, onCancel }: { duel: DuelView; onAccept: () 
           )}
         </div>
       </div>
+      {duel.objective && (
+        <p className="mt-3 rounded-xl border border-line bg-ink-2/60 px-3 py-2 text-[0.6875rem] leading-relaxed text-text-2">
+          <span className="font-semibold text-text-1">Objective.</span> {duel.objective}
+        </p>
+      )}
       <AnimatePresence>
         {error && (
           <motion.p initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="mt-2 flex items-center gap-1 text-xs text-danger">

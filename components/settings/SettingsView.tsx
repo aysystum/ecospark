@@ -219,7 +219,7 @@ function SettingsShell({ data }: { data: AccountSettingsData }) {
               <div className="panel grain relative overflow-hidden rounded-[var(--radius-xl)] p-4">
                 <div aria-hidden className="pointer-events-none absolute -right-10 -top-12 size-32 rounded-full bg-accent/10 blur-2xl" />
                 <div className="relative flex items-center gap-3">
-                  <Avatar viewer={{ displayName, avatarUrl: data.account.avatarUrl, tier: data.account.tier }} size={44} />
+                  <Avatar viewer={{ displayName, username: account.username, avatarUrl: data.account.avatarUrl, tier: data.account.tier }} size={44} />
                   <div className="min-w-0">
                     <p className="truncate font-display font-semibold">{displayName}</p>
                     <p className="truncate text-sm text-text-3">@{account.username}</p>

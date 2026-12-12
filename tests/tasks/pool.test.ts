@@ -11,6 +11,7 @@ function row(partial: Partial<PoolTemplateRow> & { id: string; title: string; po
     co2_grams: 100,
     proof_type: "photo",
     proof_hint: "hint",
+    cooldown_hours: 24,
     origin: "ai",
     status: "active",
     times_assigned: 0,

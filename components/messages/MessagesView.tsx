@@ -3,9 +3,25 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
-import { ArrowLeft, Ban, Check, MessagesSquare, SendHorizontal, X } from "lucide-react";
+import { ArrowLeft, Ban, Check, FileText, Loader2, MessagesSquare, Paperclip, SendHorizontal, Sticker, X } from "lucide-react";
 import { cn } from "@/lib/cn";
-import type { ChatMessage, ConversationSummary, ConversationLastMessage, MessagesData, ThreadMember } from "@/lib/data/messages";
+import {
+  type ChatMessage,
+  type ConversationSummary,
+  type ConversationLastMessage,
+  type MessageAttachment,
+  type MessagesData,
+  type ThreadMember,
+} from "@/lib/data/messages";
+import {
+  asAttachmentType,
+  ATTACHMENT_ACCEPT,
+  ATTACHMENT_LIMITS,
+  classifyAttachment,
+  formatBytes,
+  previewText,
+  tooLargeMessage,
+} from "@/lib/messages/attachments";
 import {
   deleteMessageAction,
   editMessageAction,
@@ -14,9 +30,11 @@ import {
   reactMessageAction,
   respondRequestAction,
   sendMessageAction,
+  uploadMessageAttachmentAction,
 } from "@/app/(app)/messages/actions";
 import { getBrowserSupabase } from "@/lib/supabase/client";
 import { ConversationRail, sortConversations } from "./ConversationRail";
+import { GifPicker } from "./GifPicker";
 import { dayLabel, EDIT_WINDOW_MS, MessageBubble, type BubbleCallbacks } from "./MessageBubble";
 
 /**
@@ -44,6 +62,10 @@ interface MessageEventRow {
   body: string | null;
   reply_to: string | null;
   reactions: Record<string, string[]> | null;
+  attachment_url: string | null;
+  attachment_type: string | null;
+  attachment_name: string | null;
+  attachment_size: number | null;
   created_at: string;
   edited_at: string | null;
   deleted_at: string | null;
@@ -147,8 +169,11 @@ export function MessagesView({ initial }: { initial: MessagesData }) {
   );
 
   return (
-    <div className="mx-auto grid h-[calc(100dvh-16rem)] min-h-[480px] w-full max-w-[1280px] gap-4 md:h-[calc(100dvh-10rem)] md:grid-cols-[320px_minmax(0,1fr)]">
-      <div className={cn("min-h-0 md:flex", activeId ? "hidden" : "flex")}>
+    /* The rest of the app lays out at 1480px; messages was pinned to 1280 and
+       read as a narrow column on a wide screen. Same ceiling now, a slightly
+       slimmer rail, and the thread takes everything that is left. */
+    <div className="mx-auto grid h-[calc(100dvh-14rem)] min-h-[520px] w-full max-w-[1480px] gap-4 md:h-[calc(100dvh-9rem)] md:grid-cols-[minmax(260px,300px)_minmax(0,1fr)] 2xl:grid-cols-[320px_minmax(0,1fr)]">
+      <div className={cn("h-full min-h-0 md:flex", activeId ? "hidden" : "flex")}>
         <ConversationRail
           conversations={conversations}
           activeId={activeId}
@@ -158,7 +183,9 @@ export function MessagesView({ initial }: { initial: MessagesData }) {
         />
       </div>
 
-      <section className={cn("min-h-0 md:flex", activeId ? "flex" : "hidden")} aria-label="Conversation">
+      {/* h-full so the thread fills its grid row: without it the composer
+          floated up under the last bubble and left ~400px of dead space. */}
+      <section className={cn("h-full min-h-0 md:flex", activeId ? "flex" : "hidden")} aria-label="Conversation">
         {activeConv ? (
           <ThreadPane
             key={activeConv.id}
@@ -234,10 +261,24 @@ function ThreadPane({
   const [sending, setSending] = useState(false);
   const [composerError, setComposerError] = useState<string | null>(null);
   const [blockedNote, setBlockedNote] = useState<string | null>(null);
+  /** Uploaded-but-unsent attachment, shown as a preview strip above the input. */
+  const [attachment, setAttachment] = useState<MessageAttachment | null>(null);
+  /** The local object URL behind the preview strip's thumbnail. */
+  const [attachmentPreview, setAttachmentPreview] = useState<string | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const [gifOpen, setGifOpen] = useState(false);
   const [rt, setRt] = useState<RtState>(() => (mode === "demo" || !getBrowserSupabase() ? "off" : "connecting"));
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  // Object URLs for the preview strip are revoked when replaced or unmounted.
+  useEffect(() => {
+    return () => {
+      if (attachmentPreview) URL.revokeObjectURL(attachmentPreview);
+    };
+  }, [attachmentPreview]);
 
   // Live values for the realtime handler and polls, synced after commit.
   const threadRef = useRef<ChatMessage[]>([]);
@@ -317,6 +358,7 @@ function ThreadPane({
         return;
       }
       const body = m.deleted_at ? null : (m.body ?? null);
+      const attachmentType = m.deleted_at ? null : asAttachmentType(m.attachment_type);
       const msg: ChatMessage = {
         id,
         conversationId: conv.id,
@@ -324,17 +366,27 @@ function ThreadPane({
         senderName: sender.displayName,
         senderUsername: sender.username,
         body,
+        attachment:
+          !m.deleted_at && attachmentType && m.attachment_url
+            ? { url: m.attachment_url, type: attachmentType, name: m.attachment_name ?? null, size: m.attachment_size ?? null }
+            : null,
         createdAt: String(m.created_at),
         editedAt: m.edited_at ? String(m.edited_at) : null,
         deleted: Boolean(m.deleted_at),
         reactions: m.reactions ?? {},
         replyTo: replyTarget
-          ? { id: replyTarget.id, senderName: replyTarget.senderName, body: replyTarget.body, deleted: replyTarget.deleted }
+          ? {
+              id: replyTarget.id,
+              senderName: replyTarget.senderName,
+              body: replyTarget.body,
+              attachmentType: replyTarget.attachment?.type ?? null,
+              deleted: replyTarget.deleted,
+            }
           : null,
         mine: false,
       };
       setThread((t) => mergeMessages(t, [msg]));
-      onLastMessage(conv.id, { body, createdAt: msg.createdAt, mine: false });
+      onLastMessage(conv.id, { body, attachmentType, createdAt: msg.createdAt, mine: false });
       onRead(conv.id);
     },
     [conv.id, me.id, onLastMessage, onRead, refetch],
@@ -395,9 +447,55 @@ function ThreadPane({
     autosize();
   }, [draft, autosize]);
 
+  const clearAttachment = useCallback(() => {
+    setAttachment(null);
+    setAttachmentPreview(null);
+  }, []);
+
+  /* Pick a file: validate locally, then upload through the server action. */
+  const pickFile = useCallback(
+    async (file: File | null | undefined) => {
+      if (!file) return;
+      setComposerError(null);
+      const kind = classifyAttachment(file);
+      if (!kind) {
+        setComposerError("That file type isn't supported. Try an image, a short video, a PDF or a document.");
+        return;
+      }
+      if (file.size > ATTACHMENT_LIMITS[kind]) {
+        setComposerError(tooLargeMessage(kind));
+        return;
+      }
+      setUploading(true);
+      clearAttachment();
+      if (kind === "image") setAttachmentPreview(URL.createObjectURL(file));
+      const fd = new FormData();
+      fd.set("file", file, file.name || "attachment");
+      const r = await uploadMessageAttachmentAction(fd);
+      setUploading(false);
+      if (!r.ok) {
+        clearAttachment();
+        setComposerError(r.error);
+        return;
+      }
+      setAttachment(r.attachment);
+      inputRef.current?.focus();
+    },
+    [clearAttachment],
+  );
+
+  /* A sticker from the curated picker goes out with the next send. */
+  const pickSticker = useCallback((sticker: MessageAttachment) => {
+    setComposerError(null);
+    setAttachmentPreview(null);
+    setAttachment(sticker);
+    inputRef.current?.focus();
+  }, []);
+
   const send = useCallback(async () => {
     const body = draft.trim();
-    if (!body || sending) return;
+    const att = attachment;
+    if ((!body && !att) || sending || uploading) return;
     const reply = replyTo;
     const tempId = `pending-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const optimistic: ChatMessage = {
@@ -406,36 +504,47 @@ function ThreadPane({
       senderId: me.id,
       senderName: me.displayName,
       senderUsername: me.username,
-      body,
+      body: body || null,
+      attachment: att,
       createdAt: new Date().toISOString(),
       editedAt: null,
       deleted: false,
       reactions: {},
-      replyTo: reply ? { id: reply.id, senderName: reply.senderName, body: reply.body, deleted: reply.deleted } : null,
+      replyTo: reply
+        ? {
+            id: reply.id,
+            senderName: reply.senderName,
+            body: reply.body,
+            attachmentType: reply.attachment?.type ?? null,
+            deleted: reply.deleted,
+          }
+        : null,
       mine: true,
     };
     setPending((p) => [...p, optimistic]);
     setDraft("");
     setReplyTo(null);
+    clearAttachment();
     setComposerError(null);
     setBlockedNote(null);
     setSending(true);
-    const r = await sendMessageAction(conv.id, body, reply?.id ?? null);
+    const r = await sendMessageAction(conv.id, body, reply?.id ?? null, att);
     setSending(false);
     if (!r.ok) {
       setPending((p) => p.filter((m) => m.id !== tempId));
       setDraft(body);
       setReplyTo(reply);
+      setAttachment(att);
       setComposerError(r.error);
       if (r.blocked) setBlockedNote(r.error);
       return;
     }
     setPending((p) => p.filter((m) => m.id !== tempId));
     setThread((t) => mergeMessages(t, [r.message]));
-    onLastMessage(conv.id, { body, createdAt: r.message.createdAt, mine: true });
+    onLastMessage(conv.id, { body: body || null, attachmentType: att?.type ?? null, createdAt: r.message.createdAt, mine: true });
     onRead(conv.id); // send_message() stamps last_read_at server-side; keep the rail in step
     router.refresh();
-  }, [conv.id, draft, me.displayName, me.id, me.username, onLastMessage, onRead, replyTo, router, sending]);
+  }, [attachment, clearAttachment, conv.id, draft, me.displayName, me.id, me.username, onLastMessage, onRead, replyTo, router, sending, uploading]);
 
   const submitEdit = useCallback(async () => {
     if (!editing) return;
@@ -558,7 +667,16 @@ function ThreadPane({
     });
   }, [conv.id, hasMore, loadingEarlier, showToast]);
 
-  /* Rendered rows: day separators + messages */
+  /* "Today"/"Yesterday" is a browser-local judgement, so it is resolved after
+     mount. Before that the separator shows the calendar date, which is
+     identical on the server and the client and therefore hydration-safe. */
+  const [now, setNow] = useState<Date | null>(null);
+  useEffect(() => {
+    const id = window.setTimeout(() => setNow(new Date()), 0);
+    return () => window.clearTimeout(id);
+  }, []);
+
+  /* Rendered rows: day separators + messages. */
   const rows = useMemo(() => {
     const all = [...thread, ...pending];
     all.sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
@@ -568,13 +686,13 @@ function ThreadPane({
       const d = new Date(m.createdAt);
       const key = d.toDateString();
       if (key !== lastDay) {
-        out.push({ kind: "day", key: `day-${key}`, label: dayLabel(d) });
+        out.push({ kind: "day", key: `day-${key}`, label: now ? dayLabel(d, now) : d.toLocaleDateString("en-GB", { day: "numeric", month: "short" }) });
         lastDay = key;
       }
       out.push({ kind: "msg", key: m.id, msg: m, pending: m.id.startsWith("pending-") });
     }
     return out;
-  }, [thread, pending]);
+  }, [thread, pending, now]);
 
   let msgIndex = 0;
 
@@ -606,7 +724,11 @@ function ThreadPane({
       </div>
 
       {/* Messages */}
-      <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto px-4 py-3 md:px-5">
+      {/* A chat anchors to the bottom: `justify-end` on an inner flex column
+          keeps the newest message next to the composer instead of leaving a
+          void under three short lines, while still allowing scroll when the
+          transcript overflows. */}
+      <div ref={scrollRef} className="flex min-h-0 flex-1 flex-col overflow-y-auto px-4 py-3 md:px-5">
         {conv.isRequest && (
           <div className="mb-4 flex items-center gap-3 rounded-2xl border border-warn/40 bg-warn/10 px-4 py-3">
             <MessagesSquare className="size-4 shrink-0 text-warn" aria-hidden />
@@ -639,7 +761,7 @@ function ThreadPane({
         )}
 
         {threadState === "ready" && (
-          <>
+          <div className="mt-auto">
             {hasMore && (
               <div className="flex justify-center pb-3">
                 <button
@@ -672,7 +794,7 @@ function ThreadPane({
                 <p className="py-10 text-center text-sm text-text-3">No messages yet. Say hello — writes follow the message rules, so blocks and requests hold.</p>
               )}
             </div>
-          </>
+          </div>
         )}
       </div>
 
@@ -710,29 +832,119 @@ function ThreadPane({
           <div className="mb-2 flex items-center gap-2.5 rounded-xl border border-line bg-ink-2/70 px-3.5 py-2">
             <div className="min-w-0 flex-1 border-l-2 border-accent/60 pl-2.5">
               <p className="truncate text-[0.6875rem] font-semibold text-accent">{replyTo.senderName}</p>
-              <p className="truncate text-xs text-text-3">{replyTo.deleted || replyTo.body == null ? "Message deleted" : replyTo.body}</p>
+              <p className="truncate text-xs text-text-3">
+                {previewText(replyTo.body, replyTo.attachment?.type, replyTo.deleted)}
+              </p>
             </div>
             <button type="button" onClick={() => setReplyTo(null)} aria-label="Cancel reply" className="text-text-3 hover:text-text-1">
               <X className="size-3.5" aria-hidden />
             </button>
           </div>
         )}
-        <form onSubmit={onSubmit} className="flex items-end gap-2">
+
+        {/* Attachment preview strip: uploaded file (or sticker) before send. */}
+        {(attachment || uploading) && !editing && (
+          <div className="mb-2 flex items-center gap-2.5 rounded-xl border border-line bg-ink-2/70 px-2.5 py-2">
+            {uploading ? (
+              <span className="grid size-12 shrink-0 place-items-center rounded-lg border border-line bg-ink-1">
+                <Loader2 className="size-4 animate-spin text-accent" aria-hidden />
+              </span>
+            ) : attachment?.type === "image" || attachment?.type === "gif" ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                src={attachmentPreview ?? attachment.url}
+                alt=""
+                className="size-12 shrink-0 rounded-lg border border-line object-cover"
+              />
+            ) : (
+              <span className="grid size-12 shrink-0 place-items-center rounded-lg border border-line bg-ink-1 text-accent" aria-hidden>
+                <FileText className="size-4" />
+              </span>
+            )}
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-xs font-semibold text-text-1">
+                {uploading ? "Uploading…" : (attachment?.name ?? "Attachment")}
+              </p>
+              <p className="text-[0.625rem] text-text-3">
+                {uploading
+                  ? "Sending once the upload lands"
+                  : attachment?.size != null
+                    ? formatBytes(attachment.size)
+                    : attachment?.type === "gif"
+                      ? "Sticker"
+                      : ""}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={clearAttachment}
+              disabled={uploading}
+              aria-label="Remove attachment"
+              className="grid size-7 shrink-0 place-items-center rounded-lg text-text-3 transition-colors hover:bg-white/[0.06] hover:text-text-1 disabled:opacity-40"
+            >
+              <X className="size-3.5" aria-hidden />
+            </button>
+          </div>
+        )}
+
+        <form onSubmit={onSubmit} className="relative flex items-end gap-2">
+          <input
+            ref={fileRef}
+            type="file"
+            accept={ATTACHMENT_ACCEPT}
+            className="sr-only"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              void pickFile(f);
+              e.target.value = "";
+            }}
+            aria-label="Attach a photo, video or document"
+          />
+          <button
+            type="button"
+            onClick={() => fileRef.current?.click()}
+            disabled={uploading || sending || Boolean(blockedNote)}
+            aria-label="Attach a file"
+            className="grid size-11 shrink-0 place-items-center rounded-2xl border border-line bg-ink-1/70 text-text-2 transition-colors hover:border-accent/40 hover:text-accent disabled:pointer-events-none disabled:opacity-40"
+          >
+            {uploading ? <Loader2 className="size-4.5 animate-spin" aria-hidden /> : <Paperclip className="size-4.5" aria-hidden />}
+          </button>
+          <div className="relative shrink-0">
+            <button
+              type="button"
+              onClick={() => setGifOpen((v) => !v)}
+              disabled={sending || Boolean(blockedNote)}
+              aria-label="Send a GIF or sticker"
+              aria-expanded={gifOpen}
+              aria-haspopup="dialog"
+              className={cn(
+                "grid size-11 shrink-0 place-items-center rounded-2xl border transition-colors disabled:pointer-events-none disabled:opacity-40",
+                gifOpen
+                  ? "border-accent/50 bg-accent/15 text-accent"
+                  : "border-line bg-ink-1/70 text-text-2 hover:border-accent/40 hover:text-accent",
+              )}
+            >
+              <Sticker className="size-4.5" aria-hidden />
+            </button>
+            {gifOpen && (
+              <GifPicker onPick={pickSticker} onClose={() => setGifOpen(false)} disabled={Boolean(blockedNote)} />
+            )}
+          </div>
           <textarea
             ref={inputRef}
             rows={1}
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={onKeyDown}
-            placeholder="Write a message…  (Enter sends, Shift+Enter breaks a line)"
+            placeholder={attachment ? "Add a caption…  (Enter sends)" : "Write a message…  (Enter sends, Shift+Enter breaks a line)"}
             aria-label="Write a message"
             disabled={Boolean(blockedNote)}
             className="max-h-[132px] min-h-[44px] w-full resize-none rounded-2xl border border-line bg-ink-1/70 px-4 py-3 text-sm leading-relaxed text-text-1 outline-none transition-colors placeholder:text-text-3 focus:border-accent/50 disabled:opacity-60"
           />
           <button
             type="submit"
-            disabled={!draft.trim() || sending || Boolean(blockedNote)}
-            aria-label={editing ? "Save edit" : "Send message"}
+            disabled={(!draft.trim() && !attachment) || sending || uploading || Boolean(blockedNote)}
+            aria-label={editing ? "Save edit" : attachment ? "Send attachment" : "Send message"}
             className="grid size-11 shrink-0 place-items-center rounded-2xl border border-accent/40 bg-accent/15 text-accent shadow-[0_0_24px_-8px_var(--accent-glow)] transition-colors hover:bg-accent/25 disabled:pointer-events-none disabled:border-line disabled:bg-ink-2 disabled:text-text-3 disabled:shadow-none"
           >
             <SendHorizontal className={cn("size-4.5", sending && "animate-pulse")} aria-hidden />

@@ -4,7 +4,7 @@ import { connection } from "next/server";
 import { peekDemoSlice, readDemoSession } from "@/lib/demo/session";
 import { isDemoMode } from "@/lib/env";
 import { DEMO_TASKS } from "@/lib/demo/fixtures";
-import { DEMO_POOL, demoCompleted, type CompletedTask, type PoolTemplate } from "@/lib/demo/tasks";
+import { demoCompleted, type CompletedTask } from "@/lib/demo/tasks";
 import { getServerSupabase } from "@/lib/supabase/server";
 import type { TodayTask, Viewer } from "./types";
 import { getDashboard, getViewer } from "./viewer";
@@ -13,7 +13,6 @@ export interface TasksPageData {
   viewer: Viewer;
   active: TodayTask[];
   completed: CompletedTask[];
-  pool: PoolTemplate[];
 }
 
 export async function getTasksPage(): Promise<TasksPageData> {
@@ -33,7 +32,7 @@ export async function getTasksPage(): Promise<TasksPageData> {
       verifiedAt: verified[t.id].at,
       confidence: verified[t.id].confidence,
     }));
-    return { viewer, active, completed: [...fresh, ...demoCompleted()], pool: DEMO_POOL };
+    return { viewer, active, completed: [...fresh, ...demoCompleted()] };
   }
 
   const [dash, supabase] = await Promise.all([getDashboard(), getServerSupabase()]);
@@ -42,22 +41,17 @@ export async function getTasksPage(): Promise<TasksPageData> {
   await connection();
   const since = new Date(Date.now() - 30 * 864e5).toISOString();
 
-  const [{ data: done }, { data: pool }] = await Promise.all([
-    supabase!
-      .from("user_tasks")
-      .select("id, points_awarded, resolved_at, ai_verdict, task_templates(title, category, co2_grams, proof_type)")
-      .eq("user_id", viewer.id)
-      .eq("state", "verified")
-      .gte("resolved_at", since)
-      .order("resolved_at", { ascending: false })
-      .limit(200),
-    supabase!
-      .from("task_templates")
-      .select("id, title, description, category, difficulty, base_points, co2_grams, proof_type, proof_hint, origin, times_completed")
-      .eq("status", "active")
-      .order("times_completed", { ascending: false })
-      .limit(80),
-  ]);
+  // No pool read: the shared line is staff-only now. Members meet tasks
+  // through daily assignment and the refill, so the browser never sees which
+  // templates exist beyond what they were dealt.
+  const { data: done } = await supabase!
+    .from("user_tasks")
+    .select("id, points_awarded, resolved_at, ai_verdict, task_templates(title, category, co2_grams, proof_type)")
+    .eq("user_id", viewer.id)
+    .eq("state", "verified")
+    .gte("resolved_at", since)
+    .order("resolved_at", { ascending: false })
+    .limit(200);
 
   return {
     viewer,
@@ -81,18 +75,5 @@ export async function getTasksPage(): Promise<TasksPageData> {
         confidence: verdict?.confidence ?? null,
       };
     }),
-    pool: (pool ?? []).map((p) => ({
-      id: p.id,
-      title: p.title,
-      description: p.description,
-      category: p.category,
-      difficulty: p.difficulty,
-      spark: p.base_points,
-      co2Grams: p.co2_grams ?? 0,
-      proof: p.proof_type,
-      proofHint: p.proof_hint ?? "",
-      origin: p.origin,
-      timesCompleted: p.times_completed ?? 0,
-    })),
   };
 }

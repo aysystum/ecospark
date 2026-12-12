@@ -3,6 +3,7 @@ import "server-only";
 import { connection } from "next/server";
 import { getViewer } from "@/lib/data/viewer";
 import { isDemoMode } from "@/lib/env";
+import { asAttachmentType, type AttachmentType } from "@/lib/messages/attachments";
 import { demoOtherProfile } from "@/lib/settings/demo-data";
 import { getServerSupabase } from "@/lib/supabase/server";
 
@@ -20,8 +21,10 @@ import { getServerSupabase } from "@/lib/supabase/server";
 const HOUR = 3_600_000;
 
 export interface ConversationLastMessage {
-  /** null = the message was deleted; the rail shows a placeholder. */
+  /** null = the message was deleted, or it carried only an attachment. */
   body: string | null;
+  /** image | video | file | gif — lets the rail say "Photo" instead of "deleted". */
+  attachmentType?: AttachmentType | null;
   createdAt: string;
   mine: boolean;
 }
@@ -49,13 +52,25 @@ export interface ChatMessage {
   senderUsername: string | null;
   /** null = deleted; bubbles render a placeholder. */
   body: string | null;
+  /** One attachment beside the words; null on text-only messages. */
+  attachment: MessageAttachment | null;
   createdAt: string;
   editedAt: string | null;
   deleted: boolean;
   /** emoji → user ids, exactly as react_message() returns it. */
   reactions: Record<string, string[]>;
-  replyTo: { id: string; senderName: string; body: string | null; deleted: boolean } | null;
+  replyTo: { id: string; senderName: string; body: string | null; attachmentType?: AttachmentType | null; deleted: boolean } | null;
   mine: boolean;
+}
+
+/** What one message carries besides its words (send_message's new columns). */
+export interface MessageAttachment {
+  /** Storage path (attachments/<uid>/…) or an https / /gifs/ sticker URL. */
+  url: string;
+  type: AttachmentType;
+  name: string | null;
+  /** Stored bytes; null for curated stickers. */
+  size: number | null;
 }
 
 export interface ThreadMember {
@@ -79,8 +94,8 @@ export interface MessagesData {
  * { id, kind, title, pinned, muted, is_request, last_read_at, member_count,
  *   unread, created_at, peer: {id, username, display_name, avatar_url, tier} | null,
  *   grove: {slug, name, crest} | null,
- *   last_message: {body (left 160, null when deleted), sender_id, sender_name,
- *                  created_at, deleted} | null }
+ *   last_message: {body (left 160, null when deleted), attachment_type,
+ *                  sender_id, sender_name, created_at, deleted} | null }
  * Ordered pinned desc, then last activity desc; DMs with a block either way
  * are already filtered out.
  */
@@ -104,12 +119,15 @@ interface ConversationRow {
   grove: { slug: string; name: string } | null;
   last_message: {
     body: string | null;
+    attachment_type: string | null;
     sender_id: string;
     sender_name: string | null;
     created_at: string;
     deleted: boolean | null;
   } | null;
 }
+
+/** Client components import asAttachmentType from lib/messages/attachments. */
 
 function mapConversation(row: ConversationRow, meId: string): ConversationSummary {
   const isDm = row.kind !== "guild";
@@ -126,6 +144,7 @@ function mapConversation(row: ConversationRow, meId: string): ConversationSummar
     lastMessage: last
       ? {
           body: last.deleted ? null : (last.body ?? null),
+          attachmentType: last.deleted ? null : asAttachmentType(last.attachment_type),
           createdAt: String(last.created_at),
           mine: last.sender_id === meId,
         }
@@ -222,7 +241,7 @@ function demoMessages(me: MessagesData["me"]): MessagesData {
       otherUsername: seed.username,
       otherAvatar: p?.avatarUrl ?? null,
       unread: seed.unread ?? 0,
-      lastMessage: { body, createdAt: new Date(now - hoursAgo * HOUR).toISOString(), mine },
+      lastMessage: { body, attachmentType: null, createdAt: new Date(now - hoursAgo * HOUR).toISOString(), mine },
       isRequest: Boolean(seed.isRequest),
       pinned: Boolean(seed.pinned),
       muted: false,
@@ -249,6 +268,7 @@ export function demoThreadFor(
       senderName: mine ? me.displayName : (fixture?.displayName ?? seed.username),
       senderUsername: mine ? null : seed.username,
       body,
+      attachment: null,
       createdAt: new Date(now - hoursAgo * HOUR).toISOString(),
       editedAt: null,
       deleted: false,

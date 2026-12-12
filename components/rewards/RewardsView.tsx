@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { AnimatePresence, motion } from "motion/react";
@@ -76,12 +76,37 @@ export function RewardsView({
 
   const bySlug = useMemo(() => new Map(catalog.items.map((i) => [i.slug, i])), [catalog.items]);
   const owned = useMemo(() => new Set(data.owned.map((o) => o.slug)), [data.owned]);
+  // The server's snapshot seeds the map; every action's fresh `data.owned`
+  // takes over from there. Reading the prop unconditionally was the bug that
+  // made Equip look like a dead button — the prop never changes after mount,
+  // so the UI kept rendering the loadout from page load.
+  // The server snapshot seeds the map; every action's fresh `data.owned` then
+  // takes over, because `run()` replaces `data` with the action's own view.
+  // Deriving beats mirroring in state: there is nothing to go stale, and no
+  // prop/state race to reconcile.
+  /**
+   * An explicit optimistic overlay on top of the server snapshot. Equip writes
+   * here the instant the button is pressed (so the ring appears at once, with
+   * no server round-trip), and the overlay is cleared or corrected once the
+   * action answers. `null` means "no local opinion" — fall through to `data`.
+   */
+  const [loadout, setLoadout] = useState<Record<string, string> | null>(null);
+
   const equipped = useMemo(() => {
-    if (equippedBySlot && Object.keys(equippedBySlot).length > 0) return new Map(Object.entries(equippedBySlot));
     const map = new Map<string, string>();
-    for (const o of data.owned) if (o.equipped) map.set(slotFor(bySlug.get(o.slug)?.type ?? "") ?? "", o.slug);
+    if (loadout) {
+      for (const [slot, slug] of Object.entries(loadout)) map.set(slot, slug);
+      return map;
+    }
+    for (const [slot, slug] of Object.entries(equippedBySlot ?? {})) map.set(slot, slug);
+    for (const o of data.owned) {
+      const slot = slotFor(bySlug.get(o.slug)?.type ?? "");
+      if (!slot) continue;
+      if (o.equipped) map.set(slot, o.slug);
+      else if (map.get(slot) === o.slug) map.delete(slot);
+    }
     return map;
-  }, [equippedBySlot, data.owned, bySlug]);
+  }, [loadout, equippedBySlot, data.owned, bySlug]);
 
   async function run(fn: () => Promise<RewardsResult>): Promise<RewardsResult> {
     setError(null);
@@ -90,13 +115,47 @@ export function RewardsView({
       setError(r.error ?? "Something went wrong.");
       return r;
     }
-    if (r.data) {
+    if (r.equipped) {
+      // Authoritative loadout from the action: replace the optimistic guess.
+      setLoadout(r.equipped);
+    } else if (r.data) {
       setData(r.data);
+      setLoadout(null);
       applyWallet({ balance: r.data.balance, locked: 0 });
+      router.refresh();
     } else if (mode === "live") {
       router.refresh();
     }
     return r;
+  }
+
+  /**
+   * Equip/unequip with an instant, optimistic paint. The ring appears on the
+   * item the moment it is clicked — the previous version waited on a full
+   * page refetch (eight queries plus four revalidations), which is what made
+   * it feel like five seconds. If the server refuses, the overlay rolls back
+   * and the error surfaces.
+   */
+  async function equip(slug: string | null, slot?: string) {
+    const type = slug ? bySlug.get(slug)?.type : undefined;
+    const targetSlot = slug ? slotFor(type ?? "") : slot;
+    if (!targetSlot) return;
+
+    const before: Record<string, string> = {};
+    for (const [k, v] of equipped) before[k] = v;
+    const next = { ...before };
+    if (slug) next[targetSlot] = slug;
+    else delete next[targetSlot];
+    setLoadout(next);
+    setError(null);
+
+    const r = await equipItemAction(slug ? { slug } : { slug: null, slot: targetSlot });
+    if (!r.ok) {
+      setLoadout(before); // roll back to what the user saw
+      setError(r.error ?? "That couldn't be equipped.");
+      return;
+    }
+    if (r.equipped) setLoadout(r.equipped);
   }
 
   async function open(box: LootBox) {
@@ -197,8 +256,8 @@ export function RewardsView({
               data={data}
               owned={owned}
               equipped={equipped}
-              onEquip={(slug) => run(() => equipItemAction({ slug }))}
-              onUnequip={(slot) => run(() => equipItemAction({ slug: null, slot }))}
+              onEquip={(slug) => void equip(slug)}
+              onUnequip={(slot) => void equip(null, slot)}
               onCraft={(rarity) => run(() => craftAction({ rarity }))}
             />
           )}
@@ -209,7 +268,7 @@ export function RewardsView({
               equipped={equipped}
               viewerName={viewer?.displayName ?? viewer?.username ?? "EcoSpark"}
               avatarUrl={viewer?.avatarUrl ?? null}
-              onEquip={(slug) => run(() => equipItemAction({ slug }))}
+              onEquip={(slug) => void equip(slug)}
             />
           )}
         </motion.div>
@@ -223,7 +282,7 @@ export function RewardsView({
           setDrop(null);
         }}
         onEquip={(slug) => {
-          void run(() => equipItemAction({ slug }));
+          void equip(slug);
         }}
       />
     </div>

@@ -311,6 +311,18 @@ interface CrashState {
   autoCashOut: number | null;
 }
 
+/**
+ * Whether the round's curve has already passed its crash point (or its auto
+ * target), i.e. it would settle on its own if anyone asked. Used to reap a
+ * round an abandoned tab left open, so it can never wedge the table.
+ */
+function crashRoundOver(round: DemoArenaRound): boolean {
+  const state = round.state as CrashState;
+  const elapsed = Date.now() - round.startedAt;
+  const current = crashMultiplierAt(elapsed);
+  return current >= state.crashPoint || (state.autoCashOut != null && current >= state.autoCashOut && state.autoCashOut < state.crashPoint);
+}
+
 export async function crashStartAction(input: { stake: number; autoCashOut?: number | null }): Promise<ActionResult> {
   const parsed = z
     .object({ stake: z.number().int(), autoCashOut: z.number().min(CRASH_MIN_CASHOUT).max(CRASH_MAX_CASHOUT).nullable().optional() })
@@ -323,7 +335,11 @@ export async function crashStartAction(input: { stake: number; autoCashOut?: num
   return withArena((slice, s) => {
     const stake = assertStakeWithin(parsed.data.stake, s);
     if (stake == null) return fail("Stake must be between 10 Spark and your tier's maximum.");
-    if (slice.rounds.some((r) => r.game === "crash" && r.status === "open")) return fail("A crash round is already running — cash out or let it settle first.");
+    // A round whose curve has already broken is settled by its own rules before
+    // the next bet: an abandoned tab must never wedge the table.
+    const held = slice.rounds.find((r) => r.game === "crash" && r.status === "open");
+    if (held && !crashRoundOver(held)) return fail("A crash round is already running — cash out or let it settle first.");
+    if (held) crashSettle(slice, s, held, false);
     postDemoLedger(s, { amount: -stake, reason: "bet_stake", memo: memoFor("Crash", `lifted off with ${stake}`) });
     const { nonce, source } = nextStream(slice);
     const state: CrashState = { crashPoint: crashPoint(source), autoCashOut: parsed.data.autoCashOut ?? null };

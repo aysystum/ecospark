@@ -2,6 +2,9 @@
 
 import { connection } from "next/server";
 import { z } from "zod";
+import { LOBBY_DURATIONS, type LobbyDuelInput } from "@/lib/duels/lobby";
+
+export type { LobbyDuelInput, LobbyDuration } from "@/lib/duels/lobby";
 import { DemoLedgerError, demoLedgerMessage, mutateDemoSession, walletView, type DemoSession } from "@/lib/demo/session";
 import { isDemoMode } from "@/lib/env";
 import {
@@ -57,6 +60,9 @@ function mapDuel(d: Record<string, unknown>, myId: string): DuelView {
   const theirScore = Number(iAmChallenger ? d.opponent_score : d.challenger_score);
   const winnerId = (d.winner_id as string | null) ?? null;
   const result = state === "settled" ? (winnerId == null ? "tie" : winnerId === myId ? "won" : "lost") : null;
+  // First to finish settles inside the window; the deadline only decides a
+  // duel nobody completed. The RPC records which one happened server-side.
+  const settledEarly = state === "settled" && d.ends_at != null && d.settled_at != null && String(d.settled_at) < String(d.ends_at);
   return {
     id: String(d.id),
     category: String(d.category ?? "any") as DuelView["category"],
@@ -64,6 +70,12 @@ function mapDuel(d: Record<string, unknown>, myId: string): DuelView {
     pot: Number(d.stake ?? 0) * 2,
     createdAt: String(d.created_at ?? new Date().toISOString()),
     endsAt: String(d.ends_at ?? d.created_at ?? new Date().toISOString()),
+    isPublic: Boolean(d.is_public),
+    title: (d.title as string | null) ?? null,
+    objective: (d.objective as string | null) ?? null,
+    skill: (d.skill as string | null) ?? null,
+    difficulty: typeof d.difficulty === "number" ? (d.difficulty as 1 | 2 | 3) : null,
+    settledBy: state === "settled" ? (settledEarly ? "finish" : "deadline") : null,
     status: state === "active" ? "live" : state === "pending" ? "lobby" : "settled",
     challenger: iAmChallenger ? "you" : person(challenger) ?? "you",
     opponent: rival,
@@ -190,6 +202,91 @@ export async function createDuelAction(input: { category: string; stake: number;
     }
     return { ok: true, ...toPage(s, slice) };
   });
+}
+
+/** Windows a skilled duel can run for; the RPC enforces the same set. */
+
+const lobbySchema = z.object({
+  title: z.string().trim().min(4).max(80),
+  objective: z.string().trim().min(10).max(280),
+  skill: z.string().trim().toLowerCase().regex(/^[a-z0-9][a-z0-9-]{1,23}$/),
+  difficulty: z.union([z.literal(1), z.literal(2), z.literal(3)]),
+  category: z.enum(["energy", "water", "waste", "transport", "food", "nature", "community", "learning", "any"]),
+  hours: z.number().int().refine((h) => (LOBBY_DURATIONS as readonly number[]).includes(h)),
+  stake: z.number().int().min(0).max(MAX_DUEL_STAKE),
+});
+
+
+/**
+ * Posts a custom, skilled duel to the public lobby. The poster's stake locks
+ * now and is matched by whoever accepts; the window starts at acceptance.
+ * Returns the refreshed board so the new challenge appears immediately.
+ */
+export async function createLobbyDuelAction(input: LobbyDuelInput): Promise<DuelActionResult> {
+  const parsed = lobbySchema.safeParse(input);
+  if (!parsed.success) {
+    return { ok: false, error: "Give it a title (4+), an objective (10+), a skill tag, a difficulty and a window." };
+  }
+  const v = parsed.data;
+
+  if (!isDemoMode) {
+    const supabase = await getServerSupabase();
+    if (!supabase) return { ok: false, error: LIVE_NOT_READY };
+    const { data: maxRes } = await supabase.rpc("duel_max_stake", { p_tier: null });
+    const cap = Number(maxRes ?? 0);
+    if (cap > 0 && v.stake > cap) return { ok: false, error: `Your tier caps duels at ${cap} Spark.` };
+    const { error } = await supabase.rpc("create_lobby_duel", {
+      p_title: v.title,
+      p_objective: v.objective,
+      p_skill: v.skill,
+      p_difficulty: v.difficulty,
+      p_category: v.category === "any" ? null : v.category,
+      p_duration_hours: v.hours,
+      p_stake: v.stake,
+      p_message: null,
+    });
+    if (error) return { ok: false, error: friendlyLobbyError(error.message) };
+    const page = await loadLiveDuels();
+    return page ? { ok: true, ...page } : { ok: false, error: "Posted, but the board couldn't refresh." };
+  }
+
+  return mutateDemoSession((s): DuelActionResult => {
+    const slice = duelsSlice(s);
+    const duration: DuelDuration = v.hours <= 1 ? "1h" : v.hours <= 24 ? "24h" : "7d";
+    if (v.stake < MIN_DUEL_STAKE) return { ok: false, error: `Stakes run ${MIN_DUEL_STAKE}–${MAX_DUEL_STAKE} Spark in free play.` };
+    try {
+      createDuel(slice, s, {
+        category: v.category as DuelCategory,
+        stake: v.stake,
+        duration,
+        mode: "lobby",
+        title: v.title,
+        objective: v.objective,
+        skill: v.skill,
+        difficulty: v.difficulty,
+      });
+    } catch (e) {
+      if (e instanceof DemoLedgerError) return { ok: false, error: demoLedgerMessage(e) ?? "The ledger refused that stake." };
+      return { ok: false, error: "The duel couldn't be posted." };
+    }
+    return { ok: true, ...toPage(s, slice) };
+  });
+}
+
+function friendlyLobbyError(message: string): string {
+  const map: Record<string, string> = {
+    duel_title_invalid: "A title needs 4–80 characters.",
+    duel_objective_invalid: "Describe the objective in 10–280 characters.",
+    duel_skill_invalid: "Skill tags are lowercase letters, digits and dashes.",
+    duel_difficulty_invalid: "Pick a difficulty between 1 and 3.",
+    duel_exists: "You already have an open challenge with that title.",
+    too_many_open_duels: "You have five challenges open — let a few resolve first.",
+    stake_too_high: "That stake is above your tier's cap.",
+    insufficient_funds: "Not enough Spark for that stake.",
+    invalid_duration: "Pick one of the offered windows.",
+    self_excluded: "Self-exclusion is on — duels are paused for you.",
+  };
+  return map[message] ?? "The duel couldn't be posted.";
 }
 
 function friendlyDuelError(message: string): string {
