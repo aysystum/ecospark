@@ -22,6 +22,11 @@ jobs:
       - run: npm ci
       - name: Lint
         run: npm run lint
+      # Next 16's PageProps/LayoutProps are generated route types (next-env.d.ts
+      # and .next/types are gitignored), so a fresh checkout has none. Typecheck
+      # needs them before tsc runs — otherwise CI fails on every clean clone.
+      - name: Generate route types
+        run: npx next typegen
       - name: Typecheck
         run: npm run typecheck
       - name: Unit tests (economy + Arena maths)
