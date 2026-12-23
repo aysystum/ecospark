@@ -5,9 +5,12 @@ import { isDemoMode } from "@/lib/env";
 import { AuthVisual } from "./AuthVisual";
 
 export function AuthShell({ children }: { children: ReactNode }) {
+  // An opaque, self-contained layer. Without the solid background and
+  // isolation, the route rendered underneath (e.g. /dashboard during the
+  // post-login redirect) showed straight through this page mid-transition.
   return (
-    <div className="grain relative grid min-h-[100svh] lg:grid-cols-[minmax(0,1fr)_minmax(0,1.08fr)]">
-      <div aria-hidden className="aurora absolute inset-0 -z-10 opacity-60" />
+    <div className="grain relative isolate grid min-h-[100svh] bg-ink-0 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.08fr)]">
+      <div aria-hidden className="aurora pointer-events-none absolute inset-0 -z-10 opacity-60" />
       <div className="flex flex-col px-6 py-6 md:px-12 md:py-8">
         <Link href="/" className="self-start rounded-lg" aria-label="EcoSpark home">
           <Logo />
